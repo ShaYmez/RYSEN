@@ -170,6 +170,7 @@ from bridge_helpers import (
     mark_originated_obp_stub,
     group_voice_event,
     group_voice_end_rx,
+    remember_stream_origin,
     unit_voice_event,
     peer_matches_subscriber,
     unit_delivery_slot,
@@ -3499,6 +3500,8 @@ class routerOBP(OPENBRIDGE):
                             'lastData': False,
                             'TARGET_LC': {},
                         }
+                    remember_stream_origin(
+                        _target_status[_stream_id], _source_server)
                     mark_originated_obp_stub(
                         _target_status[_stream_id], perf_counter())
                     _target_lc_map = _target_status[_stream_id].setdefault(
@@ -3794,6 +3797,7 @@ class routerOBP(OPENBRIDGE):
                 'lastSeq': False,
                 'lastData': False,
             }
+        remember_stream_origin(_target_status[_stream_id], _source_server)
             
         mark_originated_obp_stub(_target_status[_stream_id], perf_counter())
         # Record the time of this packet so we can later identify a stale stream
@@ -3872,9 +3876,11 @@ class routerOBP(OPENBRIDGE):
                     'LC': b''.join([LC_OPT,_dst_id,_rf_src]),
                     'DATA': True,
                 }
+                remember_stream_origin(self.STATUS[_stream_id], _source_server)
             else:
                 # Outbound stubs / races — harden before LoopControl
                 _obp_st = self.STATUS[_stream_id]
+                remember_stream_origin(_obp_st, _source_server)
                 _obp_st.setdefault('1ST', perf_counter())
                 _obp_st.setdefault('LC', b''.join([LC_OPT,_dst_id,_rf_src]))
                 _obp_st.setdefault('packets', 0)
@@ -4177,12 +4183,12 @@ class routerOBP(OPENBRIDGE):
                             'crcs': set(),
                             'LOOPLOG': True,
                             'LC': b''.join([LC_OPT,_dst_id,_rf_src]),
-                            'ORIGIN': int_id(_source_server),
                         }
+                        remember_stream_origin(self.STATUS[_stream_id], _source_server)
                     else:
                         _obp_previous['LAST'] = pkt_time
                         _obp_previous['LOOPLOG'] = True
-                        _obp_previous.setdefault('ORIGIN', int_id(_source_server))
+                        remember_stream_origin(_obp_previous, _source_server)
                     if (CONFIG['SYSTEMS'][self._system]['ENHANCED_OBP']
                             and '_bcsq' not in self.STATUS[_stream_id]):
                         systems[self._system].send_bcsq(_dst_id,_stream_id)
@@ -4203,9 +4209,9 @@ class routerOBP(OPENBRIDGE):
                     'packets': 0,
                     'loss': 0,
                     'crcs': set(),
-                    'ORIGIN': int_id(_source_server),
 
                 }
+                remember_stream_origin(self.STATUS[_stream_id], _source_server)
                 _obp_ua_arm = True
 
                 # If we can, use the LC from the voice header as to keep all options intact
@@ -4243,7 +4249,7 @@ class routerOBP(OPENBRIDGE):
                 _obp_st.setdefault('crcs', set())
                 _obp_st.setdefault('lastSeq', False)
                 _obp_st.setdefault('lastData', False)
-                _obp_st.setdefault('ORIGIN', int_id(_source_server))
+                remember_stream_origin(_obp_st, _source_server)
                 _obp_st['packets'] = _obp_st['packets'] + 1
                 _obp_st['LAST'] = pkt_time
                 #Finished stream handling#
@@ -4699,6 +4705,8 @@ class routerHBP(HBSYSTEM):
                                 'lastData': False,
                                 'TARGET_LC': {},
                             }
+                        remember_stream_origin(
+                            _target_status[_stream_id], _source_server)
                         mark_originated_obp_stub(
                             _target_status[_stream_id], perf_counter())
                         _target_lc_map = _target_status[_stream_id].setdefault(
@@ -6249,6 +6257,7 @@ class routerHBP(HBSYSTEM):
                 'lastSeq': False,
                 'lastData': False,
             }
+        remember_stream_origin(_target_status[_stream_id], _source_server)
             
         mark_originated_obp_stub(_target_status[_stream_id], perf_counter())
         # Record the time of this packet so we can later identify a stale stream
@@ -6839,7 +6848,7 @@ class routerHBP(HBSYSTEM):
 
                 # This is a new call stream
                 self.STATUS[_slot]['RX_START'] = pkt_time
-                self.STATUS[_slot]['ORIGIN'] = int_id(_source_server)
+                remember_stream_origin(self.STATUS[_slot], _source_server)
                 
                 if _call_type == 'group' :
                     if _dtype_vseq == 6:

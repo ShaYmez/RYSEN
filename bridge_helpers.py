@@ -81,6 +81,31 @@ def group_voice_end_rx(system, stream_id, peer_id, subscriber, slot,
     ).encode('utf-8', 'ignore')
 
 
+def remember_stream_origin(state, source_server):
+    """Keep the first positive originating server id. A later packet can replace 0."""
+    if not isinstance(state, dict):
+        return 0
+    if isinstance(source_server, int):
+        origin = source_server
+    elif source_server in (None, b'', ''):
+        origin = 0
+    else:
+        try:
+            origin = int(int_id(source_server))
+        except (TypeError, ValueError):
+            origin = 0
+    if origin <= 0:
+        return 0
+    try:
+        current = int(state.get('ORIGIN') or 0)
+    except (TypeError, ValueError):
+        current = 0
+    if current <= 0:
+        state['ORIGIN'] = origin
+        return origin
+    return current
+
+
 def unit_voice_event(kind, trx, system, stream_id, peer_id, subscriber, slot,
                      dest, duration=None):
     """UNIT VOICE report; every terminal action keeps duration at field 9."""

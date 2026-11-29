@@ -7,6 +7,7 @@ from bridge_helpers import (
     changed_stream_rssi,
     group_voice_end_rx,
     group_voice_event,
+    remember_stream_origin,
     rssi_byte,
     seed_stream_rssi,
 )
@@ -97,6 +98,18 @@ class TestRssiHelpers(unittest.TestCase):
             group_voice_end_rx(
                 'MASTER', 1, 2, 3, 1, 9, 1.5, None).decode().split(',')[10],
             '0')
+
+    def test_later_packet_replaces_a_zero_origin_only(self):
+        state = {}
+        self.assertEqual(remember_stream_origin(state, b'\x00\x00\x00\x00'), 0)
+        self.assertNotIn('ORIGIN', state)
+        self.assertEqual(
+            remember_stream_origin(state, (2356427).to_bytes(4, 'big')),
+            2356427)
+        self.assertEqual(
+            remember_stream_origin(state, (2381).to_bytes(4, 'big')),
+            2356427)
+        self.assertEqual(state['ORIGIN'], 2356427)
 
     def test_in_call_update_is_throttled_until_the_value_changes(self):
         state = {}
