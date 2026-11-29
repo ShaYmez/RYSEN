@@ -66,6 +66,21 @@ def group_voice_event(kind, trx, system, stream_id, peer_id, subscriber, slot,
     ).encode('utf-8', 'ignore')
 
 
+def group_voice_end_rx(system, stream_id, peer_id, subscriber, slot,
+                       talkgroup, duration, origin):
+    """GROUP VOICE END,RX. Origin is appended so duration stays at field 9."""
+    try:
+        origin_id = int(origin or 0)
+    except (TypeError, ValueError):
+        origin_id = 0
+    if origin_id < 0:
+        origin_id = 0
+    return 'GROUP VOICE,END,RX,{},{},{},{},{},{},{:.2f},{}'.format(
+        system, stream_id, peer_id, subscriber, slot, talkgroup, duration,
+        origin_id,
+    ).encode('utf-8', 'ignore')
+
+
 def unit_voice_event(kind, trx, system, stream_id, peer_id, subscriber, slot,
                      dest, duration=None):
     """UNIT VOICE report; every terminal action keeps duration at field 9."""

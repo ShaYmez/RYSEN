@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from bridge_helpers import (
     changed_stream_rssi,
+    group_voice_end_rx,
     group_voice_event,
     rssi_byte,
     seed_stream_rssi,
@@ -81,6 +82,21 @@ class TestRssiHelpers(unittest.TestCase):
             b'GROUP VOICE,START,RX,HYTERA,7,235240,2344512,1,235,87')
         self.assertEqual(rssi_byte(b''), 0)
         self.assertEqual(rssi_byte(None), 0)
+
+    def test_end_rx_appends_origin_after_duration(self):
+        event = group_voice_end_rx(
+            'OBP-APOLLO', 88, 123, 2351111, 1, 2350, 6.2, 2356427)
+        parts = event.decode().split(',')
+        self.assertEqual(parts[9], '6.20')
+        self.assertEqual(parts[10], '2356427')
+        self.assertEqual(
+            group_voice_end_rx(
+                'MASTER', 1, 2, 3, 1, 9, 1.5, 0).decode().split(',')[10],
+            '0')
+        self.assertEqual(
+            group_voice_end_rx(
+                'MASTER', 1, 2, 3, 1, 9, 1.5, None).decode().split(',')[10],
+            '0')
 
     def test_in_call_update_is_throttled_until_the_value_changes(self):
         state = {}
