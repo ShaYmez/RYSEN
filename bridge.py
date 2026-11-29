@@ -56,6 +56,7 @@ from bridge_helpers import (
     dmr_seq_delta,
     group_voice_end_rx,
     remember_stream_origin,
+    reported_origin,
     earliest_obp_owner,
     harden_obp_stub,
     hbp_claim_is_local,
@@ -236,7 +237,7 @@ def stream_trimmer_loop():
                       and _slot['RX_TIME'] < _now - _dash_idle):
                     _slot['_dash_end'] = True
                     if CONFIG['REPORTS']['REPORT']:
-                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], _slot.get('ORIGIN', 0)))
+                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], reported_origin(_slot, CONFIG['GLOBAL']['SERVER_ID'])))
                 if _slot['TX_TIME'] >= _now - _dash_idle:
                     _slot['_dash_end_tx'] = False
                 elif (not _slot.get('_dash_end_tx')
@@ -252,7 +253,7 @@ def stream_trimmer_loop():
                     logger.info('(%s) *TIME OUT*  RX STREAM ID: %s SUB: %s TGID %s, TS %s, Duration: %.2f', \
                         system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_RFS']), int_id(_slot['RX_TGID']), slot, _slot['RX_TIME'] - _slot['RX_START'])
                     if CONFIG['REPORTS']['REPORT']:
-                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], _slot.get('ORIGIN', 0)))
+                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], reported_origin(_slot, CONFIG['GLOBAL']['SERVER_ID'])))
                 #Null stream_id - for loop control 
                 if _slot['RX_TIME'] < _now - 60:
                     _slot['RX_STREAM_ID'] = b'\x00'
@@ -287,15 +288,17 @@ def stream_trimmer_loop():
                         _obp['_dash_end'] = True
                         if CONFIG['REPORTS']['REPORT']:
                             _sysconfig = CONFIG['SYSTEMS'][system]
-                            systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_sysconfig['NETWORK_ID']), int_id(_obp['RFS']), 1, int_id(_obp['TGID']), _obp['LAST'] - _obp['START'], _obp.get('ORIGIN', 0)))
+                            _peer = _obp.get('RX_PEER') or _sysconfig['NETWORK_ID']
+                            systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_peer), int_id(_obp['RFS']), 1, int_id(_obp['TGID']), _obp['LAST'] - _obp['START'], reported_origin(_obp)))
                 if '_to' not in systems[system].STATUS[stream_id] and '_fin' not in systems[system].STATUS[stream_id] and systems[system].STATUS[stream_id]['LAST'] < _now - 5:
                     _stream = systems[system].STATUS[stream_id]
                     _sysconfig = CONFIG['SYSTEMS'][system]
                     #systems[system].STATUS[stream_id]['_fin'] = True
+                    _peer = _stream.get('RX_PEER') or _sysconfig['NETWORK_ID']
                     logger.info('(%s) *TIME OUT*   STREAM ID: %s SUB: %s PEER: %s TGID: %s TS 1 Duration: %.2f', \
-                        system, int_id(stream_id), get_alias(int_id(_stream['RFS']), subscriber_ids), get_alias(int_id(_sysconfig['NETWORK_ID']), peer_ids), get_alias(int_id(_stream['TGID']), talkgroup_ids), _stream['LAST'] - _stream['START'])
+                        system, int_id(stream_id), get_alias(int_id(_stream['RFS']), subscriber_ids), get_alias(int_id(_peer), peer_ids), get_alias(int_id(_stream['TGID']), talkgroup_ids), _stream['LAST'] - _stream['START'])
                     if CONFIG['REPORTS']['REPORT']:
-                            systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_sysconfig['NETWORK_ID']), int_id(_stream['RFS']), 1, int_id(_stream['TGID']), _stream['LAST'] - _stream['START'], _stream.get('ORIGIN', 0)))
+                            systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_peer), int_id(_stream['RFS']), 1, int_id(_stream['TGID']), _stream['LAST'] - _stream['START'], reported_origin(_stream)))
                     systems[system].STATUS[stream_id]['_to'] = True
                     continue
                 #except:
@@ -406,6 +409,7 @@ class routerOBP(OPENBRIDGE):
                             'lastData': False,
                             'LOOPLOG': True,
                             'LC': LC_OPT + _dst_id + _rf_src,
+                            'RX_PEER': _peer_id,
                         }
                         remember_stream_origin(self.STATUS[_stream_id], _source_server)
                     else:
@@ -428,6 +432,7 @@ class routerOBP(OPENBRIDGE):
                     '1ST':       pkt_time,
                     'lastSeq': False,
                     'lastData': False,
+                    'RX_PEER': _peer_id,
                 }
                 remember_stream_origin(self.STATUS[_stream_id], _source_server)
 
@@ -452,6 +457,7 @@ class routerOBP(OPENBRIDGE):
                 harden_obp_stub(
                     self.STATUS[_stream_id], pkt_time,
                     LC_OPT + _dst_id + _rf_src)
+                self.STATUS[_stream_id].setdefault('RX_PEER', _peer_id)
                 remember_stream_origin(self.STATUS[_stream_id], _source_server)
                 
                 #Finished stream handling#
@@ -559,6 +565,8 @@ class routerOBP(OPENBRIDGE):
                                         }
                                         if _obp_rewrite:
                                             _target_status[_tx_stream_id]['_originated'] = True
+                                    _target_status[_tx_stream_id].setdefault(
+                                        'RX_PEER', _peer_id)
                                     remember_stream_origin(
                                         _target_status[_tx_stream_id], _source_server)
                                     _target_lc_map = _target_status[_tx_stream_id].setdefault(
@@ -709,7 +717,7 @@ class routerOBP(OPENBRIDGE):
                 logger.info('(%s) *CALL END*   STREAM ID: %s SUB: %s (%s) PEER: %s (%s) TGID %s (%s), TS %s, Duration: %.2f', \
                         self._system, int_id(_stream_id), get_alias(_rf_src, subscriber_ids), int_id(_rf_src), get_alias(_peer_id, peer_ids), int_id(_peer_id), get_alias(_dst_id, talkgroup_ids), int_id(_dst_id), _slot, call_duration)
                 if CONFIG['REPORTS']['REPORT']:
-                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, self.STATUS[_stream_id].get('ORIGIN', int_id(_source_server))))
+                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, reported_origin(self.STATUS[_stream_id], _source_server)))
                 self.STATUS[_stream_id]['_fin'] = True
                 _remember_term(_term_key, _data, pkt_time)
                 #removed = self.STATUS.pop(_stream_id)
@@ -992,6 +1000,8 @@ class routerHBP(HBSYSTEM):
                                             }
                                             if _obp_rewrite:
                                                 _target_status[_tx_stream_id]['_originated'] = True
+                                        _target_status[_tx_stream_id].setdefault(
+                                            'RX_PEER', _peer_id)
                                         remember_stream_origin(
                                             _target_status[_tx_stream_id], _source_server)
                                         _target_lc_map = _target_status[_tx_stream_id].setdefault(
@@ -1139,7 +1149,7 @@ class routerHBP(HBSYSTEM):
                 logger.info('(%s) *CALL END*   STREAM ID: %s SUB: %s (%s) PEER: %s (%s) TGID %s (%s), TS %s, Duration: %.2f', \
                         self._system, int_id(_stream_id), get_alias(_rf_src, subscriber_ids), int_id(_rf_src), get_alias(_peer_id, peer_ids), int_id(_peer_id), get_alias(_dst_id, talkgroup_ids), int_id(_dst_id), _slot, call_duration)
                 if CONFIG['REPORTS']['REPORT']:
-                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, self.STATUS[_slot].get('ORIGIN', int_id(_source_server))))
+                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, reported_origin(self.STATUS[_slot], _source_server)))
 
                 #
                 # Begin in-band signalling for call end. This has nothign to do with routing traffic directly.

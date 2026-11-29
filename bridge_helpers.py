@@ -81,26 +81,64 @@ def group_voice_end_rx(system, stream_id, peer_id, subscriber, slot,
     ).encode('utf-8', 'ignore')
 
 
-def remember_stream_origin(state, source_server):
-    """Keep the first positive originating server id. A later packet can replace 0."""
+def _positive_server_id(value):
+    if isinstance(value, int):
+        return value if value > 0 else 0
+    if value in (None, b'', ''):
+        return 0
+    try:
+        origin = int(int_id(value))
+    except (TypeError, ValueError):
+        return 0
+    return origin if origin > 0 else 0
+
+
+def _configured_server_id():
+    module = runtime_bridge_module()
+    config = getattr(module, 'CONFIG', None) or {}
+    global_cfg = config.get('GLOBAL') if isinstance(config, dict) else None
+    if not isinstance(global_cfg, dict):
+        return 0
+    return _positive_server_id(global_cfg.get('SERVER_ID'))
+
+
+def reported_origin(state, fallback=0):
+    """Stored origin when it is positive, otherwise the fallback."""
+    current = 0
+    if isinstance(state, dict):
+        try:
+            current = int(state.get('ORIGIN') or 0)
+        except (TypeError, ValueError):
+            current = 0
+    if current > 0:
+        return current
+    return _positive_server_id(fallback)
+
+
+def remember_stream_origin(state, source_server, local_id=None):
+    """Store the originating server id.
+
+    The first positive id fills a blank. A later foreign id replaces this
+    master's own id, which an outbound stub may have stamped first. A
+    foreign id is not replaced by this master's id.
+    """
     if not isinstance(state, dict):
         return 0
-    if isinstance(source_server, int):
-        origin = source_server
-    elif source_server in (None, b'', ''):
-        origin = 0
-    else:
-        try:
-            origin = int(int_id(source_server))
-        except (TypeError, ValueError):
-            origin = 0
+    origin = _positive_server_id(source_server)
     if origin <= 0:
         return 0
     try:
         current = int(state.get('ORIGIN') or 0)
     except (TypeError, ValueError):
         current = 0
-    if current <= 0:
+    if current <= 0 or current == origin:
+        state['ORIGIN'] = origin
+        return origin
+    if local_id is None:
+        local = _configured_server_id()
+    else:
+        local = _positive_server_id(local_id)
+    if local and current == local and origin != local:
         state['ORIGIN'] = origin
         return origin
     return current

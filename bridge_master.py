@@ -171,6 +171,7 @@ from bridge_helpers import (
     group_voice_event,
     group_voice_end_rx,
     remember_stream_origin,
+    reported_origin,
     unit_voice_event,
     peer_matches_subscriber,
     unit_delivery_slot,
@@ -2453,7 +2454,7 @@ def stream_trimmer_loop():
                       and _slot['RX_TIME'] < _now - _dash_idle):
                     _slot['_dash_end'] = True
                     if CONFIG['REPORTS']['REPORT']:
-                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], _slot.get('ORIGIN', 0)))
+                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], reported_origin(_slot, CONFIG['GLOBAL']['SERVER_ID'])))
                 if _slot['TX_TIME'] >= _now - _dash_idle:
                     _slot['_dash_end_tx'] = False
                 elif (not _slot.get('_dash_end_tx')
@@ -2474,7 +2475,7 @@ def stream_trimmer_loop():
                         logger.info('(%s) *TIME OUT*  RX STREAM ID: %s SUB: %s TGID %s, TS %s, Duration: %.2f', \
                             system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_RFS']), int_id(_slot['RX_TGID']), slot, _slot['RX_TIME'] - _slot['RX_START'])
                     if CONFIG['REPORTS']['REPORT']:
-                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], _slot.get('ORIGIN', 0)))
+                        systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(_slot['RX_STREAM_ID']), int_id(_slot['RX_PEER']), int_id(_slot['RX_RFS']), slot, int_id(_slot['RX_TGID']), _slot['RX_TIME'] - _slot['RX_START'], reported_origin(_slot, CONFIG['GLOBAL']['SERVER_ID'])))
                 #Null stream_id - for loop control 
                 if _slot['RX_TIME'] < _now - 60:
                     _slot['RX_STREAM_ID'] = b'\x00'
@@ -2508,7 +2509,7 @@ def stream_trimmer_loop():
                         elif not _obp.get('_dash_end') and _obp['LAST'] < _now - 1.15:
                             _obp['_dash_end'] = True
                             if CONFIG['REPORTS']['REPORT']:
-                                systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_obp['RX_PEER']), int_id(_obp['RFS']), 1, int_id(_obp['TGID']), _obp['LAST'] - _obp['START'], _obp.get('ORIGIN', 0)))
+                                systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_obp['RX_PEER']), int_id(_obp['RFS']), 1, int_id(_obp['TGID']), _obp['LAST'] - _obp['START'], reported_origin(_obp)))
                     if '_to' not in systems[system].STATUS[stream_id] and '_fin' not in systems[system].STATUS[stream_id] and systems[system].STATUS[stream_id]['LAST'] < _now - 5:
                         _stream = systems[system].STATUS[stream_id]
                         _sysconfig = CONFIG['SYSTEMS'][system]
@@ -2532,7 +2533,7 @@ def stream_trimmer_loop():
                                     system, int_id(stream_id), get_alias(int_id(_stream['RFS']), subscriber_ids), get_alias(int_id(_stream['RX_PEER']), peer_ids), get_alias(int_id(_stream['TGID']), talkgroup_ids), _stream['LAST'] - _stream['START'])
                             
                         if CONFIG['REPORTS']['REPORT']:
-                                systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_stream['RX_PEER']), int_id(_stream['RFS']), 1, int_id(_stream['TGID']), _stream['LAST'] - _stream['START'], _stream.get('ORIGIN', 0)))
+                                systems[system]._report.send_bridgeEvent(group_voice_end_rx(system, int_id(stream_id), int_id(_stream['RX_PEER']), int_id(_stream['RFS']), 1, int_id(_stream['TGID']), _stream['LAST'] - _stream['START'], reported_origin(_stream)))
                         systems[system].STATUS[stream_id]['_to'] = True
                         continue
                 except Exception as e:
@@ -4418,7 +4419,7 @@ class routerOBP(OPENBRIDGE):
                 logger.info('(%s) *CALL END*   STREAM ID: %s SUB: %s (%s) PEER: %s (%s) TGID %s (%s), TS %s, Duration: %.2f, Packet rate: %.2f/s, Loss: %.2f%%', \
                         self._system, int_id(_stream_id), get_alias(_rf_src, subscriber_ids), int_id(_rf_src), get_alias(_peer_id, peer_ids), int_id(_peer_id), get_alias(_dst_id, talkgroup_ids), int_id(_dst_id), _slot, call_duration, packet_rate,loss)
                 if CONFIG['REPORTS']['REPORT']:
-                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, self.STATUS[_stream_id].get('ORIGIN', int_id(_source_server))))
+                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, reported_origin(self.STATUS[_stream_id], _source_server)))
                 self.STATUS[_stream_id]['_fin'] = True
                 _remember_term(_term_key, _data, pkt_time)
                    
@@ -7086,7 +7087,7 @@ class routerHBP(HBSYSTEM):
                 logger.info('(%s) *CALL END*   STREAM ID: %s SUB: %s (%s) PEER: %s (%s) TGID %s (%s), TS %s, Duration: %.2f,  Packet rate: %.2f/s, LOSS: %.2f%%', \
                         self._system, int_id(_stream_id), get_alias(_rf_src, subscriber_ids), int_id(_rf_src), get_alias(_peer_id, peer_ids), int_id(_peer_id), get_alias(_dst_id, talkgroup_ids), int_id(_dst_id), _slot, call_duration, packet_rate, loss)
                 if CONFIG['REPORTS']['REPORT']:
-                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, self.STATUS[_slot].get('ORIGIN', int_id(_source_server))))
+                   self._report.send_bridgeEvent(group_voice_end_rx(self._system, int_id(_stream_id), int_id(_peer_id), int_id(_rf_src), _slot, int_id(_dst_id), call_duration, reported_origin(self.STATUS[_slot], _source_server)))
                 # The regular terminator path completed the dashboard lifecycle.
                 # The idle fallback may still recover a missed path, but must not
                 # duplicate this event.

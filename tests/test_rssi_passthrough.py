@@ -8,6 +8,7 @@ from bridge_helpers import (
     group_voice_end_rx,
     group_voice_event,
     remember_stream_origin,
+    reported_origin,
     rssi_byte,
     seed_stream_rssi,
 )
@@ -110,6 +111,19 @@ class TestRssiHelpers(unittest.TestCase):
             remember_stream_origin(state, (2381).to_bytes(4, 'big')),
             2356427)
         self.assertEqual(state['ORIGIN'], 2356427)
+
+    def test_foreign_source_replaces_this_masters_stamp(self):
+        local = (2381).to_bytes(4, 'big')
+        foreign = (2356427).to_bytes(4, 'big')
+        state = {}
+        self.assertEqual(remember_stream_origin(state, local, local_id=2381), 2381)
+        self.assertEqual(
+            remember_stream_origin(state, foreign, local_id=2381), 2356427)
+        self.assertEqual(
+            remember_stream_origin(state, local, local_id=2381), 2356427)
+        self.assertEqual(reported_origin({}, local), 2381)
+        self.assertEqual(reported_origin({'ORIGIN': 2356427}, local), 2356427)
+        self.assertEqual(reported_origin({}, 0), 0)
 
     def test_in_call_update_is_throttled_until_the_value_changes(self):
         state = {}
