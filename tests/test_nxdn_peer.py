@@ -39,7 +39,7 @@ from nxdn_aliases import (
     nxdn_id_for_dmr,
     parse_nxdn_csv,
 )
-from nxdn_voice import NXDN_FRAME_S, NXDN_TX_PRIME, NxdnPeerMixin, next_deadline
+from nxdn_voice import NXDN_FRAME_S, NXDN_HANG_S, NXDN_TX_PRIME, NxdnPeerMixin, next_deadline
 from ysf_voice import (
     DMR_BURST_S,
     SILENCE_49,
@@ -229,6 +229,32 @@ class TestNxdnVoice(unittest.TestCase):
         peer.nxdn_send_system(_dmrd(
             2, _TERM_BITS, lc_payload(bptc.encode_terminator_lc(lc), 'VOICE_LC_TERM')))
         self.assertEqual(len(peer.box), 2)
+
+    def test_header_only_hang_closes_tx_so_reflector_audio_is_accepted(self):
+        peer = _Peer()
+        peer._nxdn_immediate = False
+        scheduled = []
+
+        def capture(delay, callback):
+            scheduled.append((delay, callback))
+            return _Timer()
+
+        peer._schedule = capture
+        src = bytes_3(2350001)
+        dst = bytes_3(9)
+        lc = b''.join((LC_OPT, dst, src))
+        peer.nxdn_send_system(_dmrd(
+            0, _HEAD_BITS, lc_payload(bptc.encode_header_lc(lc), 'VOICE_LC_HEAD')))
+        self.assertIsNotNone(peer._tx_stream)
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][0], NXDN_HANG_S)
+        scheduled[0][1]()
+        self.assertIsNone(peer._tx_stream)
+        self.assertTrue(parse_data(peer.box[-1])['end'])
+        payload = voice_payload([SILENCE_49] * 4, 100, 65000, 0)
+        peer.nxdn_datagram_received(
+            pack_data(100, 65000, FLAG_GROUP, payload), ('127.0.0.1', 41400))
+        self.assertTrue(peer._rx_open)
 
     def test_inbound_voice_lands_on_slot_2_talkgroup_9(self):
         peer = _Peer()

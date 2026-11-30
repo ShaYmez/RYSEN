@@ -296,6 +296,10 @@ class NxdnPeerMixin(object):
             self._system, ident, self._tx_nxdn_src)
         # A reflector does not open a call on voice alone.
         self._write_header()
+        # A header with no voice never reaches _pump_tx, so the hang timer
+        # was not armed and _tx_stream stayed set. Reflector audio is ignored
+        # for the whole time that flag is set.
+        self._arm_tx_hang()
 
     def _write_nxdn(self, flags, payload):
         src = self._tx_nxdn_src if self._tx_nxdn_src is not None else self._nxdn_id()
