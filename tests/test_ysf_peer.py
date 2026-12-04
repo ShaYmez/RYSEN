@@ -281,10 +281,13 @@ class TestYsfVoice(unittest.TestCase):
             ('127.0.0.1', 42000))
         self.assertTrue(peer._rx_open)
         self.assertNotEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+        self.assertEqual(len(peer._rx_q), 2)
         self.assertLess(YSF_RX_HANG_S, 1.0)
         hangs = [item for item in scheduled if abs(item[0] - YSF_RX_HANG_S) < 0.001]
         self.assertTrue(hangs)
+        before = len(peer.captured)
         hangs[-1][1]()
+        self.assertEqual(len(peer.captured), before + 1)
         self.assertFalse(peer._rx_open)
         self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
 

@@ -530,6 +530,10 @@ class NxdnPeerMixin(object):
         if not self._rx_open or self._rx_ending:
             return
         logger.info('(%s) NXDN receive idle, sending DMR terminator', self._system)
+        # One or two words are not a DMR burst. They have been sitting since
+        # the last frame, and padding them out now is a chirp after the gap.
+        if len(self._rx_q) < 3:
+            self._rx_q.clear()
         self._rx_ending = True
         self._cancel_timer('_rx_timer')
         self._pump_rx(force=True)

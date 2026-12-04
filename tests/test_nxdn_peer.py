@@ -578,7 +578,11 @@ class TestNxdnClock(unittest.TestCase):
         self.assertLess(NXDN_RX_HANG_S, 1.0)
         hangs = [item for item in scheduled if abs(item[0] - NXDN_RX_HANG_S) < 0.001]
         self.assertTrue(hangs)
+        peer._rx_q.clear()
+        peer._rx_q.append(list(SILENCE_49))
+        before = len(peer.captured)
         hangs[-1][1]()
+        self.assertEqual(len(peer.captured), before + 1)
         self.assertFalse(peer._rx_open)
         self.assertEqual(peer.captured[-1][15] & 0x0F, 0x02)
 
