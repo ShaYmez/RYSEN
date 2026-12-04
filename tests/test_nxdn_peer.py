@@ -575,11 +575,36 @@ class TestNxdnClock(unittest.TestCase):
                 pack_data(100, 65000, FLAG_GROUP, payload), ('127.0.0.1', 41400))
         self.assertTrue(peer._rx_open)
         self.assertNotEqual(peer.captured[-1][15] & 0x0F, 0x02)
+        self.assertLess(NXDN_RX_HANG_S, 1.0)
         hangs = [item for item in scheduled if abs(item[0] - NXDN_RX_HANG_S) < 0.001]
         self.assertTrue(hangs)
         hangs[-1][1]()
         self.assertFalse(peer._rx_open)
         self.assertEqual(peer.captured[-1][15] & 0x0F, 0x02)
+
+    def test_end_flag_on_the_first_frame_still_bridges_its_audio(self):
+        peer = _Peer()
+        payload = voice_payload([SILENCE_49] * 4, 100, 65000, 0)
+        peer.nxdn_datagram_received(
+            pack_data(100, 65000, FLAG_GROUP | FLAG_END, payload),
+            ('127.0.0.1', 41400))
+        self.assertFalse(peer._rx_open)
+        self.assertGreaterEqual(len(peer.captured), 2)
+        self.assertNotEqual(peer.captured[0][15] & 0x0F, 0x02)
+        self.assertEqual(peer.captured[-1][15] & 0x0F, 0x02)
+
+    def test_another_radios_end_does_not_close_the_open_call(self):
+        peer = _Peer()
+        payload = voice_payload([SILENCE_49] * 4, 100, 65000, 0)
+        peer.nxdn_datagram_received(
+            pack_data(100, 65000, FLAG_GROUP, payload), ('127.0.0.1', 41400))
+        self.assertTrue(peer._rx_open)
+        peer.nxdn_datagram_received(
+            pack_data(200, 65000, FLAG_GROUP | FLAG_END, bytes(33)),
+            ('127.0.0.1', 41400))
+        self.assertTrue(peer._rx_open)
+        self.assertEqual(peer._rx_nxdn_src, 100)
+        self.assertFalse(peer._rx_ending)
 
     def test_mapped_echo_does_not_open_a_return_over(self):
         peer = _Peer()

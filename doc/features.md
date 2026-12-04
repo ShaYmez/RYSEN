@@ -50,8 +50,8 @@ Config reference: [RYSEN-SAMPLE-commented.cfg](../RYSEN-SAMPLE-commented.cfg).
 
 - **`rules.py`** — Static conference bridges between systems/timeslots/TGs
 - **`bridge.py`** — Dedicated conference-bridge process (`BRIDGE_SERVER=1`, or `python bridge.py -c rysen.cfg -r rules.py`). Systems share group voice only inside a bridge named in `rules.py`. One bridge that lists every Homebrew system is the all-to-all link. This replaces the removed `bridge_all.py` / `bridge_all_master.py` fan-out.
-- **YSFPEER** — One stanza logs into one YSF reflector (DN / V/D mode 2). A rules leg on TS 2 / TG 9 ties that room to a talkgroup, the same way an XLX leg does. Voice FR is not bridged. If the reflector stops without an end bit, the bridge sends a DMR terminator after 1.5s, the same watchdog pYSFReflector uses.
-- **NXDNPEER** — One stanza logs into one NXDN reflector. A rules leg on TS 2 / TG 9 ties that room to a talkgroup. `TALKGROUP` in the stanza is the reflector room. RadioID `nxdn.csv` is downloaded with the other `[ALIASES]` tables and joined to `subscriber_ids.json` by callsign, the same way YSF maps DMR IDs. `NXDN_ID` is only the fallback source when that join misses. When a callsign has more than one DMR ID, the lower one is used. Voice is paced on a fixed 80 ms / 60 ms clock. Data calls are not bridged. An end flag closes the DMR stream even when the payload is not a voice frame, and silence for 1.5s does too.
+- **YSFPEER** — One stanza logs into one YSF reflector (DN / V/D mode 2). A rules leg on TS 2 / TG 9 ties that room to a talkgroup, the same way an XLX leg does. Voice FR is not bridged. A DN terminator closes the DMR call, and if the reflector just stops the bridge sends a terminator after 0.7s, while the stream is still the same call.
+- **NXDNPEER** — One stanza logs into one NXDN reflector. A rules leg on TS 2 / TG 9 ties that room to a talkgroup. `TALKGROUP` in the stanza is the reflector room. RadioID `nxdn.csv` is downloaded with the other `[ALIASES]` tables and joined to `subscriber_ids.json` by callsign, the same way YSF maps DMR IDs. `NXDN_ID` is only the fallback source when that join misses. When a callsign has more than one DMR ID, the lower one is used. Voice is paced on a fixed 80 ms / 60 ms clock. Data calls are not bridged. An end flag closes that radio's DMR stream even when the payload is not voice, and silence for 0.7s does too.
 - **UA bridges** — Created on first PTT to a talkgroup
 - **Dial-a-tg reflectors** — `#NNNN` bridges; private-call codes 4000 (connect), 5000 (status), link TGs
 - **Stat bridges** — Always-on TG routing (`GEN_STAT_BRIDGES`, static TG entries)
@@ -256,8 +256,8 @@ Field-validated on GB7NR (Europe) and FreeSTAR UK/Europe fleet traffic.
 | Feature | Detail |
 |---------|--------|
 | Native Hytera | Feature-complete in 1.6.1: SMS both ways, PD685G 3/4-rate, downlink pacer on busy static TGs, cross-client SMS/GPS, OpenBridge private voice; selfcare Online after proxy wipe |
-| YSFPEER | Talkgroup to pYSF reflector without MMDVM_CM; whitened callsign CRC; DN survives other mode teardown; DMR terminator after the 1.5s reflector watchdog |
-| NXDNPEER | Talkgroup to NXDN room; RadioID `nxdn.csv` ID map; paced 80 ms NXDN / 60 ms DMR; end flag or 1.5s silence sends the DMR terminator |
+| YSFPEER | Talkgroup to pYSF reflector without MMDVM_CM; whitened callsign CRC; DN survives other mode teardown; DMR terminator on a DN unkey or after 0.7s of silence |
+| NXDNPEER | Talkgroup to NXDN room; RadioID `nxdn.csv` ID map; paced 80 ms NXDN / 60 ms DMR; matching end flag or 0.7s silence sends the DMR terminator |
 | Parrot 9990 | Group bypass like private; long TX survives hotspot stream-ID churn |
 | Unit routing | Home evidence matches transit; hub CSV reload; failed alias reload no longer wipes registrations |
 

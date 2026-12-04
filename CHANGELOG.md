@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- YSF and NXDN peers send a DMR voice terminator when the reflector unkeys. A DN FICH terminator closes the call the way YSF2DMR does, including when the YSFD end bit is clear. An NXDN end flag closes the call even when the payload is not voice; NXDN2DMR only does that for a non-superframe SACCH frame. If the reflector watchdog expires and forwards nothing, the peer still sends the terminator after 1.5s. YSF2DMR and NXDN2DMR do not.
+- YSF and NXDN peers send a DMR voice terminator when the reflector unkeys. A DN FICH terminator closes the call the way YSF2DMR does, including when the YSFD end bit is clear. An NXDN end flag closes the matching call even when the payload is not voice, and a first frame that is already the end still bridges its audio. Silence sends the terminator after 0.7s, while the HBP stream claim still belongs to that call. A later lone terminator was being logged as a new call of zero length.
 
 ## Version 1.6.6 (2026-11-18)
 

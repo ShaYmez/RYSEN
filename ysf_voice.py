@@ -51,10 +51,11 @@ DMR_BURST_S = 0.060
 # Close the reflector stream when DMR stops without a terminator. OpenBridge
 # often does that; pYSF keeps the transmission up until it sees FI=terminator.
 YSF_HANG_S = 0.45
-# pYSFReflector clears a stream 1.5s after the last frame and forwards
-# nothing else. YSF2DMR's own 500ms watchdog only inserts dummy frames; it
-# does not send a DMR terminator. This hang does, so the dashboard clears.
-YSF_RX_HANG_S = 1.5
+# pYSFReflector forwards nothing after it gives up. The terminator has to
+# land while the HBP stream claim is still the same call (1.0s). A later
+# lone terminator is logged as a new call of zero length. 0.7s is inside
+# that window and still longer than one late DN frame.
+YSF_RX_HANG_S = 0.7
 
 _HEAD_BITS = 0b00100001
 _TERM_BITS = 0b00100010
@@ -499,9 +500,7 @@ class YsfPeerMixin(object):
                 dt == DT_VD_MODE2 and self._rx_open
                 and (fich.get('fi') == FI_TERMINATOR or parsed['end']))
             if dn_unkey:
-                self._cancel_timer('_rx_hang')
-                self._rx_ending = True
-                self._pump_rx()
+                self._finish_rx()
                 return
             if dt != self._last_drop_dt:
                 logger.info(
@@ -513,16 +512,20 @@ class YsfPeerMixin(object):
         if (not self._rx_open) or source != getattr(self, '_rx_ysf_source', None):
             if self._rx_open:
                 self._cancel_timer('_rx_timer')
+                self._cancel_timer('_rx_hang')
                 self._rx_ending = True
                 self._pump_rx(force=True)
             self._open_rx(source)
         for word in decoded['ambes']:
             self._rx_q.append(word)
         if parsed['end']:
-            self._cancel_timer('_rx_hang')
-            self._rx_ending = True
-        else:
-            self._arm_rx_hang()
+            # Close now. Leaving the end latched until the pacer fires lets
+            # the next voice frame of this callsign ride that latch and get
+            # cut off on the previous stream.
+            self._finish_rx()
+            return
+        self._rx_ending = False
+        self._arm_rx_hang()
         self._pump_rx()
 
     def _open_rx(self, source):
@@ -571,6 +574,14 @@ class YsfPeerMixin(object):
         self._rx_header_sent = False
         self._rx_ending = False
         self._rx_ysf_source = None
+
+    def _finish_rx(self):
+        if not self._rx_open:
+            return
+        self._cancel_timer('_rx_hang')
+        self._cancel_timer('_rx_timer')
+        self._rx_ending = True
+        self._pump_rx(force=True)
 
     def _arm_rx_hang(self):
         if self._ysf_immediate or not self._rx_open:

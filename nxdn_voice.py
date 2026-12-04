@@ -76,10 +76,11 @@ def next_deadline(due, now, interval):
 NXDN_FRAME_S = 0.080
 # Close the reflector stream when DMR stops without a terminator.
 NXDN_HANG_S = 0.45
-# NXDNReflector clears a stream 1.5s after the last frame and does not send
-# a trailer. NXDN2DMR only closes on a non-superframe SACCH frame that has
-# the end flag, so this same watchdog leaves DMR open. Send the terminator.
-NXDN_RX_HANG_S = 1.5
+# NXDNReflector forwards nothing after it gives up. The terminator has to
+# land while the HBP stream claim is still the same call (1.0s). A later
+# lone terminator is logged as a new call of zero length. 0.7s is inside
+# that window and still longer than one late NXDN frame.
+NXDN_RX_HANG_S = 0.7
 # Hold two frames before the first voice so a late reactor tick does not
 # open a hole. The header still goes out as soon as the over starts.
 NXDN_TX_PRIME = 8
@@ -417,21 +418,29 @@ class NxdnPeerMixin(object):
         # The reflector forwards one datagram with the end flag, then nothing.
         # That datagram is not always a TX_REL we can decode.
         if kind == 'trailer' or parsed['end']:
-            if self._rx_open and src == self._rx_nxdn_src and kind != 'trailer':
-                for word in audio_words(payload) or []:
+            words = [] if kind == 'trailer' else (audio_words(payload) or [])
+            same = self._rx_open and src == self._rx_nxdn_src
+            if self._rx_open and not same:
+                # Another radio's unkey must not cut the call already open.
+                if not words:
+                    return
+                self._finish_rx()
+            if words and not self._rx_open:
+                self._open_rx(src)
+            if self._rx_open and src == self._rx_nxdn_src:
+                for word in words:
                     self._rx_q.append(word)
-            if self._rx_open:
-                self._cancel_timer('_rx_hang')
-                self._rx_ending = True
-                self._pump_rx()
+                self._finish_rx()
             return
         if kind == 'header':
             if (not self._rx_open) or src != self._rx_nxdn_src:
                 if self._rx_open:
                     self._cancel_timer('_rx_timer')
+                    self._cancel_timer('_rx_hang')
                     self._rx_ending = True
                     self._pump_rx(force=True)
                 self._open_rx(src)
+            self._rx_ending = False
             self._arm_rx_hang()
             return
         words = audio_words(payload)
@@ -440,11 +449,13 @@ class NxdnPeerMixin(object):
         if (not self._rx_open) or src != self._rx_nxdn_src:
             if self._rx_open:
                 self._cancel_timer('_rx_timer')
+                self._cancel_timer('_rx_hang')
                 self._rx_ending = True
                 self._pump_rx(force=True)
             self._open_rx(src)
         for word in words:
             self._rx_q.append(word)
+        self._rx_ending = False
         self._arm_rx_hang()
         self._pump_rx()
 
@@ -499,6 +510,14 @@ class NxdnPeerMixin(object):
         self._rx_header_sent = False
         self._rx_ending = False
         self._rx_nxdn_src = None
+
+    def _finish_rx(self):
+        if not self._rx_open:
+            return
+        self._cancel_timer('_rx_hang')
+        self._cancel_timer('_rx_timer')
+        self._rx_ending = True
+        self._pump_rx(force=True)
 
     def _arm_rx_hang(self):
         if self._nxdn_immediate or not self._rx_open:

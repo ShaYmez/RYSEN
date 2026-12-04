@@ -281,11 +281,43 @@ class TestYsfVoice(unittest.TestCase):
             ('127.0.0.1', 42000))
         self.assertTrue(peer._rx_open)
         self.assertNotEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+        self.assertLess(YSF_RX_HANG_S, 1.0)
         hangs = [item for item in scheduled if abs(item[0] - YSF_RX_HANG_S) < 0.001]
         self.assertTrue(hangs)
         hangs[-1][1]()
         self.assertFalse(peer._rx_open)
         self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+
+    def test_end_while_the_pacer_is_armed_closes_before_more_voice(self):
+        peer = _Peer()
+        peer._ysf_immediate = False
+
+        def capture(delay, callback):
+            class _Armed(object):
+                def active(self):
+                    return True
+
+                def cancel(self):
+                    self.cancelled = True
+
+            return _Armed()
+
+        peer._schedule = capture
+        frame = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'MX0SXC')
+        peer.ysf_datagram_received(
+            pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 1, False, frame),
+            ('127.0.0.1', 42000))
+        self.assertTrue(peer._rx_open)
+        peer.ysf_datagram_received(
+            pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 2, True, frame),
+            ('127.0.0.1', 42000))
+        self.assertFalse(peer._rx_open)
+        self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+        peer.ysf_datagram_received(
+            pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 3, False, frame),
+            ('127.0.0.1', 42000))
+        self.assertTrue(peer._rx_open)
+        self.assertFalse(peer._rx_ending)
 
     def test_disconnected_reflector_is_resolved_again(self):
         peer = _Peer()
