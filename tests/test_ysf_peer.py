@@ -43,6 +43,7 @@ from ysf_protocol import (
 )
 from ysf_voice import (
     SILENCE_49,
+    YSF_RX_HANG_S,
     YsfPeerMixin,
     _BURST_BITS,
     _HEAD_BITS,
@@ -240,6 +241,51 @@ class TestYsfVoice(unittest.TestCase):
         self.assertTrue(peer._rx_open)
         self.assertFalse(peer._rx_ending)
         self.assertNotEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+
+    def test_dn_terminator_without_the_end_bit_closes_the_call(self):
+        peer = _Peer()
+        voice = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'MX0SXC')
+        peer.ysf_datagram_received(
+            pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 1, False, voice),
+            ('127.0.0.1', 42000))
+        self.assertTrue(peer._rx_open)
+        term = encode_dn_frame(
+            [SILENCE_49] * 5, 0, 0, 'M0ABC', 'MX0SXC', fi=FI_TERMINATOR)
+        peer.ysf_datagram_received(
+            pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 2, False, term),
+            ('127.0.0.1', 42000))
+        self.assertFalse(peer._rx_open)
+        self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+
+    def test_receive_hang_sends_a_dmr_terminator_when_the_reflector_stops(self):
+        peer = _Peer()
+        peer._ysf_immediate = False
+        scheduled = []
+
+        def capture(delay, callback):
+            scheduled.append((delay, callback))
+
+            class _Armed(object):
+                def active(self):
+                    return True
+
+                def cancel(self):
+                    self.cancelled = True
+
+            return _Armed()
+
+        peer._schedule = capture
+        frame = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'MX0SXC')
+        peer.ysf_datagram_received(
+            pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 1, False, frame),
+            ('127.0.0.1', 42000))
+        self.assertTrue(peer._rx_open)
+        self.assertNotEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+        hangs = [item for item in scheduled if abs(item[0] - YSF_RX_HANG_S) < 0.001]
+        self.assertTrue(hangs)
+        hangs[-1][1]()
+        self.assertFalse(peer._rx_open)
+        self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
 
     def test_disconnected_reflector_is_resolved_again(self):
         peer = _Peer()

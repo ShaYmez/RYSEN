@@ -39,7 +39,9 @@ from nxdn_aliases import (
     nxdn_id_for_dmr,
     parse_nxdn_csv,
 )
-from nxdn_voice import NXDN_FRAME_S, NXDN_HANG_S, NXDN_TX_PRIME, NxdnPeerMixin, next_deadline
+from nxdn_voice import (
+    NXDN_FRAME_S, NXDN_HANG_S, NXDN_RX_HANG_S, NXDN_TX_PRIME, NxdnPeerMixin,
+    next_deadline)
 from ysf_voice import (
     DMR_BURST_S,
     SILENCE_49,
@@ -544,6 +546,40 @@ class TestNxdnClock(unittest.TestCase):
             pack_data(100, 65000, FLAG_GROUP, payload), ('127.0.0.1', 41400))
         self.assertEqual(len(peer.captured), 2)
         self.assertTrue(any(abs(delay - DMR_BURST_S) < 0.005 for delay in peer.scheduled))
+
+    def test_end_flag_closes_when_the_payload_is_not_voice(self):
+        peer = _Peer()
+        payload = voice_payload([SILENCE_49] * 4, 100, 65000, 0)
+        peer.nxdn_datagram_received(
+            pack_data(100, 65000, FLAG_GROUP, payload), ('127.0.0.1', 41400))
+        self.assertTrue(peer._rx_open)
+        peer.nxdn_datagram_received(
+            pack_data(100, 65000, FLAG_GROUP | FLAG_END, bytes(33)),
+            ('127.0.0.1', 41400))
+        self.assertFalse(peer._rx_open)
+        self.assertEqual(peer.captured[-1][15] & 0x0F, 0x02)
+
+    def test_receive_hang_sends_a_dmr_terminator_when_the_reflector_stops(self):
+        peer = _Peer()
+        peer._nxdn_immediate = False
+        scheduled = []
+
+        def capture(delay, callback):
+            scheduled.append((delay, callback))
+            return _Timer()
+
+        peer._schedule = capture
+        payload = voice_payload([SILENCE_49] * 4, 100, 65000, 0)
+        for _ in range(2):
+            peer.nxdn_datagram_received(
+                pack_data(100, 65000, FLAG_GROUP, payload), ('127.0.0.1', 41400))
+        self.assertTrue(peer._rx_open)
+        self.assertNotEqual(peer.captured[-1][15] & 0x0F, 0x02)
+        hangs = [item for item in scheduled if abs(item[0] - NXDN_RX_HANG_S) < 0.001]
+        self.assertTrue(hangs)
+        hangs[-1][1]()
+        self.assertFalse(peer._rx_open)
+        self.assertEqual(peer.captured[-1][15] & 0x0F, 0x02)
 
     def test_mapped_echo_does_not_open_a_return_over(self):
         peer = _Peer()

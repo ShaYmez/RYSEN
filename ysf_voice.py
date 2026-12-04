@@ -51,6 +51,10 @@ DMR_BURST_S = 0.060
 # Close the reflector stream when DMR stops without a terminator. OpenBridge
 # often does that; pYSF keeps the transmission up until it sees FI=terminator.
 YSF_HANG_S = 0.45
+# pYSFReflector clears a stream 1.5s after the last frame and forwards
+# nothing else. YSF2DMR's own 500ms watchdog only inserts dummy frames; it
+# does not send a DMR terminator. This hang does, so the dashboard clears.
+YSF_RX_HANG_S = 1.5
 
 _HEAD_BITS = 0b00100001
 _TERM_BITS = 0b00100010
@@ -199,6 +203,7 @@ class YsfPeerMixin(object):
         self._rx_q = deque()
         self._rx_ending = False
         self._rx_timer = None
+        self._rx_hang = None
         self._rx_open = False
         self._rx_header_sent = False
         self._rx_stream = None
@@ -483,18 +488,26 @@ class YsfPeerMixin(object):
                     self._system, got, wanted)
                 self._last_drop_dgid = got
             return
-        dt = decoded['fich']['dt']
+        fich = decoded['fich']
+        dt = fich['dt']
         if dt != DT_VD_MODE2 or not decoded['ambes']:
+            # YSF2DMR ends the DMR call when the FICH says terminator and the
+            # type is DN. The YSFD end bit is separate: pYSFReflector stops
+            # on that bit even when FI stays communication. Voice FR is not
+            # a DN unkey and must not hang up the call already open.
+            dn_unkey = (
+                dt == DT_VD_MODE2 and self._rx_open
+                and (fich.get('fi') == FI_TERMINATOR or parsed['end']))
+            if dn_unkey:
+                self._cancel_timer('_rx_hang')
+                self._rx_ending = True
+                self._pump_rx()
+                return
             if dt != self._last_drop_dt:
                 logger.info(
                     '(%s) Dropping YSF data type %s; only DN (V/D mode 2) is bridged',
                     self._system, dt)
                 self._last_drop_dt = dt
-            # A Voice FR (or other non-DN) end bit belongs to a stream we are
-            # not bridging. It must not hang up the DN call already open.
-            if parsed['end'] and dt == DT_VD_MODE2 and self._rx_open:
-                self._rx_ending = True
-                self._pump_rx()
             return
         source = parsed['source']
         if (not self._rx_open) or source != getattr(self, '_rx_ysf_source', None):
@@ -506,7 +519,10 @@ class YsfPeerMixin(object):
         for word in decoded['ambes']:
             self._rx_q.append(word)
         if parsed['end']:
+            self._cancel_timer('_rx_hang')
             self._rx_ending = True
+        else:
+            self._arm_rx_hang()
         self._pump_rx()
 
     def _open_rx(self, source):
@@ -548,12 +564,28 @@ class YsfPeerMixin(object):
         self._rx_header_sent = True
 
     def _emit_terminator(self):
+        self._cancel_timer('_rx_hang')
         full = bptc.encode_terminator_lc(self._rx_lc)
         self._emit(_TERM_BITS, lc_payload(full, 'VOICE_LC_TERM'))
         self._rx_open = False
         self._rx_header_sent = False
         self._rx_ending = False
         self._rx_ysf_source = None
+
+    def _arm_rx_hang(self):
+        if self._ysf_immediate or not self._rx_open:
+            return
+        self._cancel_timer('_rx_hang')
+        self._rx_hang = self._schedule(YSF_RX_HANG_S, self._rx_hang_fired)
+
+    def _rx_hang_fired(self):
+        self._rx_hang = None
+        if not self._rx_open or self._rx_ending:
+            return
+        logger.info('(%s) YSF receive idle, sending DMR terminator', self._system)
+        self._rx_ending = True
+        self._cancel_timer('_rx_timer')
+        self._pump_rx(force=True)
 
     def _pump_rx(self, force=False):
         if (not force and self._rx_timer is not None
