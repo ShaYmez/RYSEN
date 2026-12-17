@@ -8,6 +8,7 @@ import time
 from collections import OrderedDict
 
 from dmr_utils3.utils import bytes_3, int_id
+from const import HBPF_DATA_SYNC, HBPF_VOICE
 from repeater_modes import is_routing_master
 
 DIAL_A_TG = 9
@@ -214,6 +215,11 @@ def reset_slot_voice_ident(system_cfg):
     if system_cfg is None:
         return
     system_cfg['VOICE_IDENT'] = False
+
+
+def hbp_slot_type(frame_type, dtype_vseq):
+    """Only data-sync frames carry a slot type. Voice C's sequence 2 is not VTERM."""
+    return dtype_vseq if frame_type == HBPF_DATA_SYNC else HBPF_VOICE
 
 
 def dmr_seq_delta(sequence, previous):

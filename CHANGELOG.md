@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed intermittent missing DMR call ends on both the conference bridge and the master. Voice burst C and a terminator both have a low nibble of 2. Only a data-sync terminator closes the slot, so a real end immediately after C now reaches linked systems and dashboards. This affects native DMR as well as YSF and NXDN calls.
 - YSF and NXDN peers send a DMR voice terminator when the reflector unkeys. A DN FICH terminator closes the call the way YSF2DMR does, including when the YSFD end bit is clear. An NXDN end flag closes the matching call even when the payload is not voice, and a first frame that is already the end still bridges its audio. Silence sends the terminator after 0.7s, while the HBP stream claim still belongs to that call. A leftover one or two AMBE words are dropped instead of being played as a chirp after that gap.
 
 ## Version 1.6.6 (2026-11-18)

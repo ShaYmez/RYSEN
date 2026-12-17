@@ -164,6 +164,7 @@ from bridge_helpers import (
     hbp_claim_is_local,
     hbp_should_scan_obp,
     hbp_short_gap_continuation,
+    hbp_slot_type,
     obp_should_open_new_stream,
     originated_obp_hairpin,
     own_server_obp_echo,
@@ -1780,9 +1781,7 @@ def _static_hangtime_bypass(slot_status, tgid, now=None):
         return False
     if tgid not in armed:
         return False
-    # RX_TYPE/TX_TYPE hold DMR dtype/voice-sequence values. A normal voice
-    # burst can numerically equal HBPF_SLT_VTERM, so recency—not packet type—
-    # is the safe indication that the slot is still carrying audio.
+    # Keep the guard interval even if the last packet was a terminator.
     rx_active = now - slot_status.get('RX_TIME', 0) < STREAM_TO
     tx_active = now - slot_status.get('TX_TIME', 0) < STREAM_TO
     return not (rx_active or tx_active)
@@ -3660,7 +3659,7 @@ class routerOBP(OPENBRIDGE):
 
                     # Set other values for the contention handler to test next time there is a frame to forward
                     _target_status[_target['TS']]['TX_TIME'] = pkt_time
-                    _target_status[_target['TS']]['TX_TYPE'] = _dtype_vseq
+                    _target_status[_target['TS']]['TX_TYPE'] = hbp_slot_type(_frame_type, _dtype_vseq)
 
                     # Handle any necessary re-writes for the destination
                     if _system['TS'] != _target['TS']:
@@ -4153,8 +4152,7 @@ class routerOBP(OPENBRIDGE):
             # Stream IDs are per-over. Do not CALL START again just because
             # LAST aged past STREAM_TO — that re-fans 2350 across the mesh.
             _obp_new_stream = obp_should_open_new_stream(
-                _obp_previous, _obp_idle, _obp_is_vhead,
-                _dtype_vseq == HBPF_SLT_VTERM)
+                _obp_previous, _obp_idle, _obp_is_vhead, _obp_is_vterm)
             # UA activate once: brand-new STATUS, or first inbound claim on an outbound stub
             _obp_ua_arm = False
             if _obp_new_stream:
@@ -4855,7 +4853,7 @@ class routerHBP(HBSYSTEM):
 
                         # Set other values for the contention handler to test next time there is a frame to forward
                         _target_status[_target['TS']]['TX_TIME'] = pkt_time
-                        _target_status[_target['TS']]['TX_TYPE'] = _dtype_vseq
+                        _target_status[_target['TS']]['TX_TYPE'] = hbp_slot_type(_frame_type, _dtype_vseq)
 
                         # Handle any necessary re-writes for the destination
                         if _system['TS'] != _target['TS']:
@@ -6542,7 +6540,7 @@ class routerHBP(HBSYSTEM):
             self.STATUS[_slot]['RX_PEER']      = _peer_id
             self.STATUS[_slot]['RX_SEQ']       = _seq
             self.STATUS[_slot]['RX_RFS']       = _rf_src
-            self.STATUS[_slot]['RX_TYPE']      = _dtype_vseq
+            self.STATUS[_slot]['RX_TYPE']      = hbp_slot_type(_frame_type, _dtype_vseq)
             self.STATUS[_slot]['RX_TGID']      = _dst_id
             self.STATUS[_slot]['RX_TIME']      = pkt_time
             self.STATUS[_slot]['RX_STREAM_ID'] = _stream_id
@@ -6575,7 +6573,7 @@ class routerHBP(HBSYSTEM):
                 self.STATUS[_slot]['RX_PEER']      = _peer_id
                 self.STATUS[_slot]['RX_SEQ']       = _seq
                 self.STATUS[_slot]['RX_RFS']       = _rf_src
-                self.STATUS[_slot]['RX_TYPE']      = _dtype_vseq
+                self.STATUS[_slot]['RX_TYPE']      = hbp_slot_type(_frame_type, _dtype_vseq)
                 self.STATUS[_slot]['RX_TGID']      = _dst_id
                 self.STATUS[_slot]['RX_TIME']      = pkt_time
                 self.STATUS[_slot]['RX_STREAM_ID'] = _stream_id
@@ -6595,7 +6593,7 @@ class routerHBP(HBSYSTEM):
                 self.STATUS[_slot]['RX_PEER']      = _peer_id
                 self.STATUS[_slot]['RX_SEQ']       = _seq
                 self.STATUS[_slot]['RX_RFS']       = _rf_src
-                self.STATUS[_slot]['RX_TYPE']      = _dtype_vseq
+                self.STATUS[_slot]['RX_TYPE']      = hbp_slot_type(_frame_type, _dtype_vseq)
                 self.STATUS[_slot]['RX_TGID']      = _dst_id
                 self.STATUS[_slot]['RX_TIME']      = pkt_time
                 self.STATUS[_slot]['RX_STREAM_ID'] = _stream_id
@@ -6733,7 +6731,7 @@ class routerHBP(HBSYSTEM):
             self.STATUS[_slot]['RX_PEER']      = _peer_id
             self.STATUS[_slot]['RX_SEQ']       = _seq
             self.STATUS[_slot]['RX_RFS']       = _rf_src
-            self.STATUS[_slot]['RX_TYPE']      = _dtype_vseq
+            self.STATUS[_slot]['RX_TYPE']      = hbp_slot_type(_frame_type, _dtype_vseq)
             self.STATUS[_slot]['RX_TGID']      = _dst_id
             self.STATUS[_slot]['RX_TIME']      = pkt_time
             self.STATUS[_slot]['RX_STREAM_ID'] = _stream_id
@@ -7229,7 +7227,7 @@ class routerHBP(HBSYSTEM):
             self.STATUS[_slot]['RX_PEER']      = _peer_id
             self.STATUS[_slot]['RX_SEQ']       = _seq
             self.STATUS[_slot]['RX_RFS']       = _rf_src
-            self.STATUS[_slot]['RX_TYPE']      = _dtype_vseq
+            self.STATUS[_slot]['RX_TYPE']      = hbp_slot_type(_frame_type, _dtype_vseq)
             self.STATUS[_slot]['RX_TGID']      = _dst_id
             self.STATUS[_slot]['RX_TIME']      = pkt_time
             self.STATUS[_slot]['RX_STREAM_ID'] = _stream_id

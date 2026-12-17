@@ -62,6 +62,7 @@ from bridge_helpers import (
     hbp_claim_is_local,
     hbp_should_scan_obp,
     hbp_short_gap_continuation,
+    hbp_slot_type,
     obp_should_open_new_stream,
     originated_obp_hairpin,
     translated_obp_stream_id,
@@ -384,8 +385,7 @@ class routerOBP(OPENBRIDGE):
                 _frame_type == HBPF_DATA_SYNC
                 and _dtype_vseq == HBPF_SLT_VHEAD)
             _obp_new_stream = obp_should_open_new_stream(
-                _obp_previous, _obp_idle, _obp_is_vhead,
-                _dtype_vseq == HBPF_SLT_VTERM)
+                _obp_previous, _obp_idle, _obp_is_vhead, _obp_is_vterm)
             if _obp_new_stream:
                 _pre_owner = earliest_obp_owner(
                     _OPENBRIDGE_SYSTEMS, systems, _stream_id,
@@ -673,7 +673,7 @@ class routerOBP(OPENBRIDGE):
 
                                     # Set other values for the contention handler to test next time there is a frame to forward
                                     _target_status[_target['TS']]['TX_TIME'] = pkt_time
-                                    _target_status[_target['TS']]['TX_TYPE'] = _dtype_vseq
+                                    _target_status[_target['TS']]['TX_TYPE'] = hbp_slot_type(_frame_type, _dtype_vseq)
 
                                     # Handle any necessary re-writes for the destination
                                     if _system['TS'] != _target['TS']:
@@ -1104,7 +1104,7 @@ class routerHBP(HBSYSTEM):
 
                                         # Set other values for the contention handler to test next time there is a frame to forward
                                         _target_status[_target['TS']]['TX_TIME'] = pkt_time
-                                        _target_status[_target['TS']]['TX_TYPE'] = _dtype_vseq
+                                        _target_status[_target['TS']]['TX_TYPE'] = hbp_slot_type(_frame_type, _dtype_vseq)
 
                                         # Handle any necessary re-writes for the destination
                                         if _system['TS'] != _target['TS']:
@@ -1212,7 +1212,7 @@ class routerHBP(HBSYSTEM):
             self.STATUS[_slot]['RX_PEER']      = _peer_id
             self.STATUS[_slot]['RX_SEQ']       = _seq
             self.STATUS[_slot]['RX_RFS']       = _rf_src
-            self.STATUS[_slot]['RX_TYPE']      = _dtype_vseq
+            self.STATUS[_slot]['RX_TYPE']      = hbp_slot_type(_frame_type, _dtype_vseq)
             self.STATUS[_slot]['RX_TGID']      = _dst_id
             self.STATUS[_slot]['RX_TIME']      = pkt_time
             self.STATUS[_slot]['RX_STREAM_ID'] = _stream_id
