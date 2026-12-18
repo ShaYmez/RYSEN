@@ -19,7 +19,7 @@
 import logging
 import os
 from collections import deque
-from time import time
+from time import monotonic, time
 
 from bitarray import bitarray
 from dmr_utils3 import bptc
@@ -48,6 +48,14 @@ logger = logging.getLogger(__name__)
 
 YSF_FRAME_S = 0.100
 DMR_BURST_S = 0.060
+# Regrouping 5 x 20 ms into threes (and vice versa) needs up to 40 ms
+# and 80 ms respectively before steady playback. Allow another 40 ms jitter.
+YSF_RX_PRIME_S = 0.080
+YSF_TX_PRIME_S = 0.120
+# One AMBE word per grace interval, only when a packet is actually late.
+YSF_GRACE_S = 0.020
+# Even after a reactor stall, keep at most 300 ms of the newest speech.
+YSF_MAX_WORDS = 15
 # Close the reflector stream when DMR stops without a terminator. OpenBridge
 # often does that; pYSF keeps the transmission up until it sees FI=terminator.
 YSF_HANG_S = 0.45
@@ -80,6 +88,77 @@ def ambe49_to_72(bits49):
 
 
 SILENCE_49 = ambe72_to_49(_SILENCE_72)
+
+
+def _next_due(due, period, queued):
+    """Keep the original cadence despite codec work and late reactor ticks."""
+    now = monotonic()
+    if due is None or now - due >= period:
+        return now + period
+    # A slightly fast sender can fill the queue over a long over. Above
+    # 200 ms, recover 2 ms per tick rather than dropping whole words.
+    if queued > 10:
+        due -= 0.002
+    # Never fire a second voice packet immediately after a late one.
+    return max(due + period, now + period / 2)
+
+
+class _VoiceOrder:
+    """Repair an adjacent UDP swap without delaying in-order voice."""
+
+    def __init__(self, mask, schedule, deliver):
+        self.mask = mask
+        self.schedule = schedule
+        self.deliver = deliver
+        self.last = None
+        self.last_words = None
+        self.last_time = 0
+        self.pending = None
+        self.timer = None
+        self.skipped = None
+
+    def _accept(self, seq, words):
+        self.last = seq
+        self.last_words = words
+        self.last_time = monotonic()
+        self.deliver(words)
+
+    def flush(self):
+        if self.pending is None:
+            return
+        if self.timer is not None and self.timer.active():
+            self.timer.cancel()
+        seq, words = self.pending
+        self.pending = self.timer = None
+        if seq != ((self.last + 1) & self.mask):
+            self.skipped = (self.last + 1) & self.mask
+        self._accept(seq, words)
+
+    def push(self, seq, words):
+        if self.last is None:
+            self._accept(seq, words)
+            return
+        # Some gateways leave the counter fixed. Repeated silence at normal
+        # cadence is real audio; suppress only a close retransmission.
+        if (seq == self.last and words == self.last_words
+                and monotonic() - self.last_time < YSF_GRACE_S * 2):
+            return
+        if seq == self.skipped and monotonic() - self.last_time < YSF_FRAME_S:
+            return
+        self.skipped = None
+        if self.pending is not None:
+            if seq == self.pending[0]:
+                return
+            if seq == ((self.last + 1) & self.mask):
+                self._accept(seq, words)
+                self.flush()
+                return
+            self.flush()
+        if ((seq - self.last) & self.mask) == 2:
+            self.pending = (seq, words)
+            self.timer = self.schedule(YSF_GRACE_S, self.flush)
+        else:
+            self._accept(seq, words)
 
 
 def ambe72_from_payload(payload):
@@ -193,19 +272,26 @@ class YsfPeerMixin(object):
         self.send_system = self.ysf_send_system
         self.dereg = self.ysf_unlink
         self._ysf_immediate = False
-        self._tx_q = deque()
+        self._tx_q = deque(maxlen=YSF_MAX_WORDS)
+        self._tx_due = None
+        self._tx_trimmed = 0
         self._tx_ending = False
         self._tx_timer = None
+        self._tx_grace = None
         self._tx_hang = None
         self._tx_stream = None
         self._tx_source = pad_callsign(self._config.get('CALLSIGN'))
         self._tx_fn = 0
         self._tx_seq = 0
-        self._rx_q = deque()
+        self._rx_q = deque(maxlen=YSF_MAX_WORDS)
+        self._rx_due = None
+        self._rx_trimmed = 0
+        self._rx_bad_frames = 0
         self._rx_ending = False
         self._rx_timer = None
         self._rx_hang = None
         self._rx_open = False
+        self._rx_last_end = None
         self._rx_header_sent = False
         self._rx_stream = None
         self._rx_seq = 0
@@ -249,6 +335,10 @@ class YsfPeerMixin(object):
         return bytes_3(9)
 
     def _index(self):
+        # Both routers build this once when loading the subscriber tables.
+        # Do not rebuild it on the voice reactor for each room's first call.
+        if '_SUB_CALL' in self._CONFIG:
+            return self._CONFIG['_SUB_CALL']
         if self._callsigns is None:
             self._callsigns = callsign_index(self._CONFIG)
         return self._callsigns
@@ -356,14 +446,21 @@ class YsfPeerMixin(object):
             # already closed the over, a late unkey would otherwise emit a
             # header and a terminator with nobody talking.
             if self._tx_stream == stream:
+                self._tx_order.flush()
+                self._cancel_timer('_tx_hang')
                 self._tx_ending = True
                 self._pump_tx()
             return
         if frame_type not in (0x0, 0x1):
             return
         self._begin_tx(packet[5:8], stream)
-        for word in ambe72_from_payload(packet[20:53]):
-            self._tx_q.append(ambe72_to_49(word))
+        words = [ambe72_to_49(word) for word in ambe72_from_payload(packet[20:53])]
+        self._tx_order.push(packet[4], words)
+
+    def _queue_tx(self, words):
+        self._tx_trimmed += max(0, len(self._tx_q) + len(words) - YSF_MAX_WORDS)
+        self._tx_q.extend(words)
+        self._arm_tx_hang()
         self._pump_tx()
 
     def _cancel_timer(self, attr):
@@ -373,15 +470,23 @@ class YsfPeerMixin(object):
             timer.cancel()
 
     def _begin_tx(self, src, stream):
-        if self._tx_stream == stream:
+        if self._tx_stream == stream and not self._tx_ending:
             return
         if self._tx_stream is not None:
+            self._tx_order.flush()
             self._cancel_timer('_tx_timer')
-            self._cancel_timer('_tx_hang')
+            # A new talker takes priority over stale buffered speech. Never
+            # unload a whole queue onto the reflector in a single tick.
+            while len(self._tx_q) > 5:
+                self._tx_q.popleft()
+                self._tx_trimmed += 1
             self._tx_ending = True
             self._pump_tx(force=True)
         self._tx_stream = stream
+        self._tx_order = _VoiceOrder(0xff, self._schedule, self._queue_tx)
         self._tx_ending = False
+        self._tx_due = None
+        self._tx_previous_short = False
         self._tx_fn = 0
         ident = int.from_bytes(src, 'big') if src else 0
         fallback = _alias_key(self._gateway())
@@ -389,6 +494,7 @@ class YsfPeerMixin(object):
             callsign_for_id(self._CONFIG, ident, fallback))
         # pYSF ignores voice until an FI=header frame opens the stream.
         self._write_header()
+        self._arm_tx_hang()
 
     def _wanted_dgid(self):
         return int(self._config.get('DGID') or 0) & 0x7F
@@ -422,6 +528,10 @@ class YsfPeerMixin(object):
     def _finish_tx(self):
         if self._tx_stream is not None:
             self._write_terminator()
+        if self._tx_trimmed:
+            logger.info('(%s) DMR to YSF: trimmed %d ms of queued audio',
+                        self._system, 20 * self._tx_trimmed)
+            self._tx_trimmed = 0
         self._tx_ending = False
         self._tx_stream = None
         self._cancel_timer('_tx_hang')
@@ -438,33 +548,66 @@ class YsfPeerMixin(object):
         self._tx_hang = None
         if self._tx_stream is None or self._tx_ending:
             return
+        if self._tx_order.pending is not None:
+            self._tx_order.flush()  # re-arms the hang timer
+            return
         self._tx_ending = True
         self._pump_tx()
 
     def _pump_tx(self, force=False):
+        if self._tx_grace is not None:
+            if len(self._tx_q) < 5 and not self._tx_ending:
+                return
+            self._cancel_timer('_tx_grace')
+            # Two consecutive short groups indicate the source clock has
+            # slipped behind playout. Follow it rather than spending the
+            # entire grace window on every tick until we insert silence.
+            if self._tx_previous_short and len(self._tx_q) >= 5:
+                self._tx_due = monotonic()
+            self._tx_previous_short = True
         if (not force and self._tx_timer is not None
                 and getattr(self._tx_timer, 'active', lambda: True)()):
             return
-        self._cancel_timer('_tx_hang')
+        paced = not self._ysf_immediate and not force
+        if paced and self._tx_due is None and not self._tx_ending:
+            self._tx_due = monotonic() + YSF_TX_PRIME_S
+            self._tx_timer = self._schedule(YSF_TX_PRIME_S, self._tx_fired)
+            return
         while len(self._tx_q) >= 5 or (self._tx_ending and self._tx_q):
+            if paced:
+                self._tx_due = _next_due(self._tx_due, YSF_FRAME_S, len(self._tx_q))
             chunk = []
             for _ in range(5):
                 chunk.append(self._tx_q.popleft() if self._tx_q else SILENCE_49)
             self._write_dn(chunk)
-            if self._tx_ending and not self._tx_q:
-                self._finish_tx()
-            if not self._ysf_immediate and not force and self._tx_stream is not None:
-                self._tx_timer = self._schedule(YSF_FRAME_S, self._tx_fired)
+            if paced:
+                self._tx_timer = self._schedule(
+                    max(0.0, self._tx_due - monotonic()), self._tx_fired)
                 return
         # A terminator can arrive after the last full group was already sent,
         # or after a header with no voice.
         if self._tx_ending and not self._tx_q:
             self._finish_tx()
-        elif self._tx_stream is not None:
-            self._arm_tx_hang()
 
     def _tx_fired(self):
         self._tx_timer = None
+        # A partial group is not necessarily a tail. A late DMR packet can
+        # complete it; keep the original deadline to avoid accumulating delay.
+        if not self._tx_ending and 0 < len(self._tx_q) < 5:
+            # With four words left the next DMR burst was due only 40 ms
+            # ago. Allow 20 ms to reach its successor plus the swap window.
+            grace = YSF_GRACE_S * (2 if len(self._tx_q) == 4 else 1)
+            self._tx_grace = self._schedule(grace, self._tx_grace_expired)
+            return
+        self._tx_previous_short = False
+        self._pump_tx()
+
+    def _tx_grace_expired(self):
+        self._tx_grace = None
+        self._tx_previous_short = False
+        # Don't leave a short tail to chirp 450 ms later if VTERM was lost.
+        if 0 < len(self._tx_q) < 5:
+            self._tx_q.extend([SILENCE_49] * (5 - len(self._tx_q)))
         self._pump_tx()
 
     def ysf_datagram_received(self, data, addr):
@@ -477,8 +620,18 @@ class YsfPeerMixin(object):
             return
         if parsed['gateway'] == self._gateway():
             return
-        decoded = decode_dn_frame(parsed['frame'])
+        # An end-marked voice packet may be retransmitted while the previous
+        # tail is still playing. It must not preempt itself and open a new call.
+        if (parsed['end'] and self._rx_last_end is not None
+                and data == self._rx_last_end[0]
+                and monotonic() - self._rx_last_end[1] < YSF_FRAME_S):
+            return
+        # The YSFD envelope supplies the callsign. Decoding the text channel
+        # would run a second Viterbi pass on the shared reactor for no audio.
+        decoded = decode_dn_frame(parsed['frame'], include_dch=False)
         if decoded is None or decoded['fich'] is None:
+            if self._rx_open:
+                self._rx_bad_frames += 1
             return
         wanted = self._wanted_dgid()
         got = int(decoded['fich'].get('dgid') or 0)
@@ -498,10 +651,13 @@ class YsfPeerMixin(object):
             # a DN unkey and must not hang up the call already open.
             dn_unkey = (
                 dt == DT_VD_MODE2 and self._rx_open
+                and (not parsed['source'].strip() or parsed['source'] == self._rx_ysf_source)
                 and (fich.get('fi') == FI_TERMINATOR or parsed['end']))
             if dn_unkey:
                 self._finish_rx()
                 return
+            if dt == DT_VD_MODE2:
+                return  # DN header, not an unsupported voice mode.
             if dt != self._last_drop_dt:
                 logger.info(
                     '(%s) Dropping YSF data type %s; only DN (V/D mode 2) is bridged',
@@ -509,23 +665,24 @@ class YsfPeerMixin(object):
                 self._last_drop_dt = dt
             return
         source = parsed['source']
-        if (not self._rx_open) or source != getattr(self, '_rx_ysf_source', None):
+        if not self._rx_open or self._rx_ending or source != self._rx_ysf_source:
             if self._rx_open:
-                self._cancel_timer('_rx_timer')
-                self._cancel_timer('_rx_hang')
-                self._rx_ending = True
-                self._pump_rx(force=True)
+                self._finish_rx(preempt=True)
             self._open_rx(source)
-        for word in decoded['ambes']:
-            self._rx_q.append(word)
+        self._rx_order.push(parsed['seq'], decoded['ambes'])
         if parsed['end']:
-            # Close now. Leaving the end latched until the pacer fires lets
-            # the next voice frame of this callsign ride that latch and get
-            # cut off on the previous stream.
+            self._rx_last_end = (bytes(data), monotonic())
             self._finish_rx()
-            return
-        self._rx_ending = False
+
+    def _queue_rx(self, words):
+        self._rx_trimmed += max(0, len(self._rx_q) + len(words) - YSF_MAX_WORDS)
+        self._rx_q.extend(words)
         self._arm_rx_hang()
+        # If the previous tick ran out of speech, resume from this arrival.
+        # Catching up to the empty tick would repeat the same underrun on
+        # every regrouping cycle when the reflector clock runs slowly.
+        if self._rx_due is not None and self._rx_timer is None:
+            self._rx_due = monotonic()
         self._pump_rx()
 
     def _open_rx(self, source):
@@ -533,6 +690,8 @@ class YsfPeerMixin(object):
         self._rx_header_sent = False
         self._rx_ending = False
         self._rx_q.clear()
+        self._rx_order = _VoiceOrder(0x7f, self._schedule, self._queue_rx)
+        self._rx_due = None
         self._rx_ysf_source = source
         self._rx_pos = 0
         self._rx_seq = 0
@@ -559,6 +718,15 @@ class YsfPeerMixin(object):
             (packet[15] & 0x30) >> 4, packet[15] & 0x0F,
             self._rx_stream, packet)
 
+    def ysf_resume_after_stall(self, stream, slot, idle):
+        """An overdue local playout tick is not a new radio key-up."""
+        if (not self._rx_open or self._rx_stream != stream
+                or self.STATUS[slot].get('_dash_end') or idle >= 5.0):
+            return False
+        logger.info('(%s) Resuming YSF stream %d after %.3f s DMR output gap',
+                    self._system, int.from_bytes(stream, 'big'), idle)
+        return True
+
     def _emit_header(self):
         if self._rx_header_sent:
             return
@@ -570,18 +738,29 @@ class YsfPeerMixin(object):
         self._cancel_timer('_rx_hang')
         full = bptc.encode_terminator_lc(self._rx_lc)
         self._emit(_TERM_BITS, lc_payload(full, 'VOICE_LC_TERM'))
+        if self._rx_trimmed or self._rx_bad_frames:
+            logger.info('(%s) YSF to DMR: %d undecodable frames, trimmed %d ms of queued audio',
+                        self._system, self._rx_bad_frames, 20 * self._rx_trimmed)
+            self._rx_bad_frames = self._rx_trimmed = 0
         self._rx_open = False
         self._rx_header_sent = False
         self._rx_ending = False
         self._rx_ysf_source = None
 
-    def _finish_rx(self):
+    def _finish_rx(self, preempt=False):
         if not self._rx_open:
             return
+        self._rx_order.flush()
         self._cancel_timer('_rx_hang')
-        self._cancel_timer('_rx_timer')
         self._rx_ending = True
-        self._pump_rx(force=True)
+        if preempt:
+            self._cancel_timer('_rx_timer')
+            while len(self._rx_q) > 3:
+                self._rx_q.popleft()
+                self._rx_trimmed += 1
+        # On normal unkey, finish on the voice clock. Sending the tail in a
+        # tight loop makes the dashboard close while receivers are still playing.
+        self._pump_rx(force=preempt)
 
     def _arm_rx_hang(self):
         if self._ysf_immediate or not self._rx_open:
@@ -593,20 +772,31 @@ class YsfPeerMixin(object):
         self._rx_hang = None
         if not self._rx_open or self._rx_ending:
             return
+        if self._rx_order.pending is not None:
+            self._rx_order.flush()
+            return
         logger.info('(%s) YSF receive idle, sending DMR terminator', self._system)
         # One or two words are not a DMR burst. They have been sitting since
         # the last frame, and padding them out now is a chirp after the gap.
         if len(self._rx_q) < 3:
             self._rx_q.clear()
-        self._rx_ending = True
-        self._cancel_timer('_rx_timer')
-        self._pump_rx(force=True)
+        self._finish_rx()
 
     def _pump_rx(self, force=False):
         if (not force and self._rx_timer is not None
                 and getattr(self._rx_timer, 'active', lambda: True)()):
             return
+        paced = not self._ysf_immediate and not force
+        if paced and self._rx_due is None and not self._rx_ending:
+            self._rx_due = monotonic() + YSF_RX_PRIME_S
+            # Reserve the bridge slot immediately, not after priming audio.
+            self._emit_header()
+            self._rx_timer = self._schedule(
+                max(0.0, self._rx_due - monotonic()), self._rx_fired)
+            return
         while len(self._rx_q) >= 3 or (self._rx_ending and self._rx_q):
+            if paced:
+                self._rx_due = _next_due(self._rx_due, DMR_BURST_S, len(self._rx_q))
             self._emit_header()
             words = []
             for _ in range(3):
@@ -617,8 +807,9 @@ class YsfPeerMixin(object):
             self._emit(
                 _BURST_BITS[position],
                 voice_payload(words, _embed(position, self._rx_emb)))
-            if not self._ysf_immediate and not force:
-                self._rx_timer = self._schedule(DMR_BURST_S, self._rx_fired)
+            if paced:
+                self._rx_timer = self._schedule(
+                    max(0.0, self._rx_due - monotonic()), self._rx_fired)
                 return
         if self._rx_ending and self._rx_open:
             if self._rx_header_sent or self._rx_q:

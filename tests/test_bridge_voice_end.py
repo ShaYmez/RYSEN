@@ -88,7 +88,8 @@ class TestBridgeVoiceEnd(unittest.TestCase):
             self.assert_over(router, out, 27)
 
     def test_ysf_silence_after_c_ends_the_same_stream(self):
-        with routed_call(bridge, 'YSFPEER', 9, 2350) as (router, out, clock):
+        with routed_call(bridge, 'YSFPEER', 9, 2350) as (router, out, clock), \
+                patch('ysf_voice.monotonic', clock.seconds):
             # Ten words yield A/B/C and one leftover word, dropped on idle.
             for i in range(2):
                 voice = ysf.encode_dn_frame([SILENCE_49] * 5, i, 0, 'G4XTZ', 'GB3ABC')
@@ -96,8 +97,28 @@ class TestBridgeVoiceEnd(unittest.TestCase):
                     'GB3ABC', 'G4XTZ', 'ALL', i, False, voice), ('127.0.0.1', 42025))
                 for _ in range(10):
                     clock.advance(0.01)
-            clock.advance(0.65)
+            for _ in range(65):
+                clock.advance(0.01)
             self.assert_over(router, out, 3)
+
+    def test_ysf_stall_does_not_restart_an_owned_stream(self):
+        for module in (bridge, bridge_master):
+            with self.subTest(module=module.__name__), \
+                    routed_call(module, 'YSFPEER', 9, 2359) as (router, out, clock), \
+                    patch('ysf_voice.monotonic', clock.seconds):
+                for i in range(6):
+                    voice = ysf.encode_dn_frame([SILENCE_49] * 5, i, 0, 'G4XTZ', 'GB3ABC')
+                    router.datagramReceived(ysf.pack_ysfd(
+                        'GB3ABC', 'G4XTZ', 'ALL', i, False, voice), None)
+                    for _ in range(10):
+                        clock.advance(0.01)
+                # Both playout and the idle watchdog run late, after the
+                # one-second HBP claim expired but before dashboard teardown.
+                clock.advance(1.04)
+                for _ in range(60):
+                    clock.advance(0.01)
+                self.assert_over(router, out, 10)
+                self.assertFalse(clock.calls)
 
     def test_openbridge_late_entry_on_c_is_voice_not_a_stale_end(self):
         src, dst, peer = bytes_3(2344669), bytes_3(9), (2356).to_bytes(4, 'big')

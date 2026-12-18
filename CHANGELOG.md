@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- YSF peers now pace DMR and DN audio on fixed 60 ms and 100 ms clocks. Timer delays no longer accumulate throughout an over, and normal unkey drains speech at playback speed before the terminator. Queues retain at most 300 ms of audio. A flipped DN padding bit no longer discards all five voice words.
+- YSF peers briefly wait for late DMR audio before padding a partial DN frame. Both directions handle closely spaced duplicates and adjacent packet swaps. A delayed playout tick no longer starts the same active YSF call twice when the local stream claim expires.
 - Fixed intermittent missing DMR call ends on both the conference bridge and the master. Voice burst C and a terminator both have a low nibble of 2. Only a data-sync terminator closes the slot, so a real end immediately after C now reaches linked systems and dashboards. This affects native DMR as well as YSF and NXDN calls.
 - YSF and NXDN peers send a DMR voice terminator when the reflector unkeys. A DN FICH terminator closes the call the way YSF2DMR does, including when the YSFD end bit is clear. An NXDN end flag closes the matching call even when the payload is not voice, and a first frame that is already the end still bridges its audio. Silence sends the terminator after 0.7s, while the HBP stream claim still belongs to that call. A leftover one or two AMBE words are dropped instead of being played as a chirp after that gap.
 

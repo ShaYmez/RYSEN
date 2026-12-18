@@ -174,6 +174,11 @@ def _conv_step(memory, bit):
     return state & 0xF, g1, g2
 
 
+# The decoder visits the same 32 transitions for every pair of coded bits.
+_TRANSITIONS = tuple(tuple(_conv_step(state, bit) for bit in (0, 1))
+                     for state in range(16))
+
+
 def conv_encode(bits):
     """Rate 1/2 K=5 code with four zero tail bits. Output is G1, G2, ..."""
     memory = 0
@@ -202,8 +207,7 @@ def conv_decode(coded):
         for state in range(16):
             if cost[state] >= inf:
                 continue
-            for bit in (0, 1):
-                new_state, eg1, eg2 = _conv_step(state, bit)
+            for bit, (new_state, eg1, eg2) in enumerate(_TRANSITIONS[state]):
                 branch = cost[state] + (eg1 != g1) + (eg2 != g2)
                 if branch < next_cost[new_state]:
                     next_cost[new_state] = branch
@@ -385,7 +389,7 @@ def encode_voice(ambe49):
 
 
 def decode_voice(air104):
-    """104 air bits -> 49 AMBE parameter bits, or None when the fixed bit is set."""
+    """104 air bits -> 49 AMBE parameter bits. Bit 103 is padding, not a CRC."""
     if len(air104) != 104:
         raise ValueError('DN voice air slot is 104 bits')
     whitened = [0] * 104
@@ -397,8 +401,6 @@ def decode_voice(air104):
         votes = (raw[index] << 2) | (raw[index + 1] << 1) | raw[index + 2]
         ambe.append((0, 0, 0, 1, 0, 1, 1, 1)[votes])
     ambe.extend(raw[81:103])
-    if raw[103] != 0:
-        return None
     return ambe
 
 
@@ -525,7 +527,7 @@ def encode_dn_frame(ambe49s, fn, dgid, source, gateway, fi=FI_COMMUNICATION, ft=
     return bits_to_bytes(bits)
 
 
-def decode_dn_frame(frame):
+def decode_dn_frame(frame, *, include_dch=True):
     """Return fich, five AMBE words, and DCH bits. AMBE is None unless DT is DN."""
     if len(frame) != FRAME_BYTES:
         return None
@@ -539,23 +541,18 @@ def decode_dn_frame(frame):
     voice_air = []
     cursor = 240
     for _ in range(5):
-        dch_air.extend(bits[cursor:cursor + 40])
+        if include_dch:
+            dch_air.extend(bits[cursor:cursor + 40])
         cursor += 40
         voice_air.append(bits[cursor:cursor + 104])
         cursor += 104
     ambes = None
     if fich['dt'] == DT_VD_MODE2 and fich['fi'] == FI_COMMUNICATION:
-        ambes = []
-        for slot in voice_air:
-            word = decode_voice(slot)
-            if word is None:
-                ambes = None
-                break
-            ambes.append(word)
+        ambes = [decode_voice(slot) for slot in voice_air]
     return {
         'fich': fich,
         'ambes': ambes,
-        'dch': decode_dch(dch_air),
+        'dch': decode_dch(dch_air) if include_dch else None,
     }
 
 

@@ -6812,6 +6812,9 @@ class routerHBP(HBSYSTEM):
             _hbp_local_lineage = (
                 _hbp_incoming_identity == _hbp_active_identity
                 and not _hbp_active_finished)
+            if (_hbp_idle >= _HBP_CLAIM_TIMEOUT_S and _hbp_local_lineage
+                    and not _hbp_is_vhead and isinstance(self, YsfPeerMixin)):
+                _hbp_short_resume = self.ysf_resume_after_stall(_stream_id, _slot, _hbp_idle)
 
             # Is this a new call stream?
             _hbp_new_stream = (

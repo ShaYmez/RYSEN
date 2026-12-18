@@ -3,9 +3,11 @@
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import unittest
+from unittest.mock import patch
 
 from dmr_utils3 import bptc
 from dmr_utils3.utils import bytes_3
+from twisted.internet.task import Clock
 
 from const import LC_OPT
 import config
@@ -42,7 +44,11 @@ from ysf_protocol import (
     pn_bits,
 )
 from ysf_voice import (
+    DMR_BURST_S,
     SILENCE_49,
+    YSF_FRAME_S,
+    YSF_HANG_S,
+    YSF_MAX_WORDS,
     YSF_RX_HANG_S,
     YsfPeerMixin,
     _BURST_BITS,
@@ -146,6 +152,17 @@ class TestYsfProtocol(unittest.TestCase):
         decoded = decode_dn_frame(_voice_fr_frame())
         self.assertEqual(decoded['fich']['dt'], DT_VOICE_FR)
         self.assertIsNone(decoded['ambes'])
+
+    def test_dn_padding_bit_is_not_an_audio_integrity_check(self):
+        words = [[(i + j) % 2 for j in range(49)] for i in range(5)]
+        frame = encode_dn_frame(words, 0, 0, 'M0ABC', 'GB3ABC')
+        for slot in range(5):
+            damaged = bytearray(frame)
+            # Last bit of each 18-byte DCH + VCH block is not AMBE data.
+            damaged[30 + slot * 18 + 17] ^= 1
+            decoded = decode_dn_frame(damaged, include_dch=False)
+            self.assertEqual(decoded['ambes'], words)
+            self.assertIsNone(decoded['dch'])
 
     def test_dch_whitens_the_callsign_before_the_crc(self):
         info = bytes_to_bits(b'M0ABC     ')
@@ -257,70 +274,282 @@ class TestYsfVoice(unittest.TestCase):
         self.assertFalse(peer._rx_open)
         self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
 
-    def test_receive_hang_sends_a_dmr_terminator_when_the_reflector_stops(self):
+    def _paced_peer(self, lateness=0):
+        clock = Clock()
+        timer = patch('ysf_voice.monotonic', clock.seconds)
+        timer.start()
+        self.addCleanup(timer.stop)
         peer = _Peer()
         peer._ysf_immediate = False
-        scheduled = []
+        peer._schedule = lambda delay, cb: clock.callLater(delay + lateness, cb)
+        return peer, clock
 
-        def capture(delay, callback):
-            scheduled.append((delay, callback))
+    def _advance_to(self, clock, when):
+        # Run intervening callbacks at their scheduled times, not in one batch.
+        while clock.calls and clock.calls[0].getTime() <= when:
+            clock.advance(clock.calls[0].getTime() - clock.seconds())
+        clock.advance(when - clock.seconds())
 
-            class _Armed(object):
-                def active(self):
-                    return True
-
-                def cancel(self):
-                    self.cancelled = True
-
-            return _Armed()
-
-        peer._schedule = capture
+    def test_receive_hang_sends_a_dmr_terminator_when_the_reflector_stops(self):
+        peer, clock = self._paced_peer()
         frame = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'MX0SXC')
         peer.ysf_datagram_received(
             pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 1, False, frame),
             ('127.0.0.1', 42000))
+        self._advance_to(clock, YSF_RX_HANG_S - 0.01)
         self.assertTrue(peer._rx_open)
         self.assertNotEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
         self.assertEqual(len(peer._rx_q), 2)
         self.assertLess(YSF_RX_HANG_S, 1.0)
-        hangs = [item for item in scheduled if abs(item[0] - YSF_RX_HANG_S) < 0.001]
-        self.assertTrue(hangs)
         before = len(peer.captured)
-        hangs[-1][1]()
+        self._advance_to(clock, YSF_RX_HANG_S)
         self.assertEqual(len(peer.captured), before + 1)
         self.assertFalse(peer._rx_open)
         self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
 
     def test_end_while_the_pacer_is_armed_closes_before_more_voice(self):
-        peer = _Peer()
-        peer._ysf_immediate = False
-
-        def capture(delay, callback):
-            class _Armed(object):
-                def active(self):
-                    return True
-
-                def cancel(self):
-                    self.cancelled = True
-
-            return _Armed()
-
-        peer._schedule = capture
+        peer, clock = self._paced_peer()
         frame = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'MX0SXC')
         peer.ysf_datagram_received(
             pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 1, False, frame),
             ('127.0.0.1', 42000))
         self.assertTrue(peer._rx_open)
+        self._advance_to(clock, 0.1)
+        old_stream = peer._rx_stream
         peer.ysf_datagram_received(
             pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 2, True, frame),
             ('127.0.0.1', 42000))
-        self.assertFalse(peer._rx_open)
-        self.assertEqual(peer.captured[-1][15] & 0x2F, _TERM_BITS)
+        self.assertTrue(peer._rx_ending)
+        self._advance_to(clock, 0.2)
         peer.ysf_datagram_received(
             pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 3, False, frame),
             ('127.0.0.1', 42000))
+        self.assertEqual(peer.captured[-2][15] & 0x2F, _TERM_BITS)
+        self.assertEqual(peer.captured[-2][16:20], old_stream)
+        self.assertEqual(peer.captured[-1][15] & 0x2F, _HEAD_BITS)
+        self.assertNotEqual(peer._rx_stream, old_stream)
         self.assertTrue(peer._rx_open)
         self.assertFalse(peer._rx_ending)
+        self._advance_to(clock, 1.0)
+        self.assertEqual([p[16:20] for p in peer.captured if p[15] & 0x3F == _TERM_BITS],
+                         [old_stream, peer._rx_stream])
+
+    def test_minute_each_way_absorbs_jitter_without_drift_or_a_tail_burst(self):
+        # A relative clock loses nearly three seconds of DMR playout here.
+        frame = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC')
+        end = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC', fi=FI_TERMINATOR)
+        word = ambe49_to_72(SILENCE_49)
+        payload = voice_payload([word] * 3, _embed(0, None))
+        for rx in (True, False):
+            with self.subTest(direction='YSF to DMR' if rx else 'DMR to YSF'):
+                peer, clock = self._paced_peer(lateness=0.003)
+                times = []
+                if rx:
+                    peer.dmrd_received = lambda *args: times.append(clock.seconds())
+                else:
+                    peer._write = lambda packet: times.append(clock.seconds())
+                for i in range(600 if rx else 1000):
+                    delay = 0.025 if i % 7 == 4 else 0
+                    self._advance_to(clock, i * (YSF_FRAME_S if rx else DMR_BURST_S) + delay)
+                    if rx:
+                        peer.datagramReceived(pack_ysfd('GB3ABC', 'M0ABC', 'ALL', i, False, frame), None)
+                    else:
+                        peer.send_system(_dmrd(i, _BURST_BITS[i % 6], payload))
+                self._advance_to(clock, 60)
+                if rx:
+                    peer.datagramReceived(pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 600, True, end), None)
+                else:
+                    peer.send_system(_dmrd(1000, _TERM_BITS, bytes(33)))
+                self._advance_to(clock, 60.2)
+                self.assertFalse(clock.calls)
+                self.assertEqual(len(times), (1000 if rx else 600) + 2)
+                for a, b in zip(times[1:], times[2:]):
+                    self.assertAlmostEqual(b - a, DMR_BURST_S if rx else YSF_FRAME_S, places=5)
+
+    def test_backlog_is_bounded_and_paced_after_a_stall(self):
+        peer, clock = self._paced_peer()
+        frame = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC')
+        for i in range(12):
+            peer.datagramReceived(pack_ysfd('GB3ABC', 'M0ABC', 'ALL', i, i == 11, frame), None)
+        self.assertEqual(len(peer._rx_q), YSF_MAX_WORDS)
+        self.assertEqual(len(peer.captured), 1)  # header only
+        clock.advance(0.25)
+        self.assertEqual(len(peer.captured), 2)
+        self._advance_to(clock, 0.6)
+        self.assertEqual(len(peer.captured), 2 + YSF_MAX_WORDS // 3)
+        self.assertEqual(peer.captured[-1][15] & 0x3F, _TERM_BITS)
+        self.assertFalse(clock.calls)
+
+    def _marked_over(self, rx, arrivals, start=0):
+        """Check the actual audio, including padding and order, not just counts."""
+        peer, clock = self._paced_peer()
+        words = [[int(b) for b in format(i + 1, '049b')] for i in range(60)]
+        step = YSF_FRAME_S if rx else DMR_BURST_S
+        for when, i in sorted(arrivals):
+            self._advance_to(clock, when)
+            if rx:
+                frame = encode_dn_frame(words[5*i:5*i+5], i, 0, 'M0ABC', 'GB3ABC')
+                peer.datagramReceived(pack_ysfd(
+                    'GB3ABC', 'M0ABC', 'ALL', start + i, False, frame), None)
+            else:
+                payload = voice_payload(
+                    [ambe49_to_72(w) for w in words[3*i:3*i+3]], _embed(i % 6, None))
+                peer.send_system(_dmrd(start + i, _BURST_BITS[i % 6], payload))
+        self._advance_to(clock, 1.2)
+        if rx:
+            term = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC', fi=FI_TERMINATOR)
+            peer.datagramReceived(pack_ysfd(
+                'GB3ABC', 'M0ABC', 'ALL', start + 12, True, term), None)
+        else:
+            peer.send_system(_dmrd(start + 20, _TERM_BITS, bytes(33)))
+        self._advance_to(clock, 1.2 + 2 * step + 0.001)
+        self.assertFalse(clock.calls)
+        if rx:
+            self.assertEqual(peer.captured[-1][15] & 0x3F, _TERM_BITS)
+            actual = [ambe72_to_49(w) for packet in peer.captured[1:-1]
+                      for w in ambe72_from_payload(packet[20:53])]
+        else:
+            self.assertTrue(parse_ysfd(peer.box[-1])['end'])
+            actual = [w for packet in peer.box[1:-1]
+                      for w in decode_dn_frame(parse_ysfd(packet)['frame'])['ambes']]
+        self.assertEqual(actual, words)
+
+    def test_late_dmr_burst_does_not_insert_mid_over_silence(self):
+        for delay in (0.041, 0.055, 0.059):
+            with self.subTest(delay=delay):
+                self._marked_over(False, [
+                    (i * DMR_BURST_S + (delay if i % 5 == 3 else 0), i)
+                    for i in range(20)])
+
+    def test_dmr_clock_skew_does_not_exhaust_grace_or_overflow(self):
+        words = [[int(b) for b in format(i + 1, '049b')] for i in range(15)]
+        payloads = [voice_payload([ambe49_to_72(w) for w in words[i:i+3]], _embed(0, None))
+                    for i in range(0, 15, 3)]
+        for rate in (1.001, 0.999):
+            with self.subTest(rate=rate):
+                peer, clock = self._paced_peer()
+                received = []
+                peer._write_dn = received.extend
+                for i in range(3000):
+                    self._advance_to(clock, i * DMR_BURST_S * rate)
+                    peer.send_system(_dmrd(i, _BURST_BITS[i % 6], payloads[i % 5]))
+                self._advance_to(clock, 180 * rate)
+                peer.send_system(_dmrd(3000, _TERM_BITS, bytes(33)))
+                self._advance_to(clock, 180 * rate + 0.25)
+                self.assertEqual(received, words * 600)
+                self.assertTrue(parse_ysfd(peer.box[-1])['end'])
+                self.assertFalse(clock.calls)
+
+    def test_slow_reflector_does_not_repeat_short_dmr_bursts_after_underrun(self):
+        peer, clock = self._paced_peer()
+        times = []
+        peer.dmrd_received = lambda *args: times.append(clock.seconds())
+        voice = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC')
+        for i in range(30):
+            self._advance_to(clock, i * YSF_FRAME_S * 1.025)
+            peer.datagramReceived(pack_ysfd('GB3ABC', 'M0ABC', 'ALL', i, False, voice), None)
+        self._advance_to(clock, 4)
+        self.assertEqual(len(times), 52)
+        for a, b in zip(times[1:-2], times[2:-1]):
+            self.assertGreaterEqual(b - a, DMR_BURST_S - 0.00001)
+        self.assertFalse(clock.calls)
+
+    def test_adjacent_swap_and_duplicate_in_both_directions_at_wrap(self):
+        for rx, count, step, wrap in ((True, 12, YSF_FRAME_S, 128),
+                                      (False, 20, DMR_BURST_S, 256)):
+            with self.subTest(rx=rx):
+                arrivals = [(i * step + (step + 0.010 if i == 3 else 0), i)
+                            for i in range(count)]
+                arrivals.append((7 * step + 0.005, 7))
+                self._marked_over(rx, arrivals, start=wrap - 4)
+
+    def test_dmr_grace_cancelled_by_handover(self):
+        peer, clock = self._paced_peer()
+        payload = voice_payload([ambe49_to_72(SILENCE_49)] * 3, _embed(0, None))
+        peer.send_system(_dmrd(0, _BURST_BITS[0], payload))
+        self._advance_to(clock, 0.125)
+        self.assertTrue(peer._tx_grace.active())
+        peer.send_system(_dmrd(0, _HEAD_BITS, bytes(33), stream=b'NEXT'))
+        self._advance_to(clock, 0.2)
+        self.assertEqual([parse_ysfd(p)['end'] for p in peer.box], [False, False, True, False])
+        self.assertIsNone(peer._tx_grace)
+
+    def test_rx_reorder_timeout_and_other_callers_late_end(self):
+        peer, clock = self._paced_peer()
+        voice = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC')
+        end = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'G4XTZ', 'GB3ABC', fi=FI_TERMINATOR)
+        for when, seq in ((0, 0), (0.2, 2), (0.23, 1), (0.3, 3)):
+            self._advance_to(clock, when)
+            peer.datagramReceived(pack_ysfd('GB3ABC', 'M0ABC', 'ALL', seq, False, voice), None)
+        peer.datagramReceived(pack_ysfd('GB3ABC', 'G4XTZ', 'ALL', 4, True, end), None)
+        self.assertFalse(peer._rx_ending)
+        self._advance_to(clock, 1.1)
+        self.assertEqual(len(peer.captured), 7)  # header, 15 words, terminator
+        self.assertFalse(clock.calls)
+
+    def test_shared_callsign_index_is_reused_after_alias_reload(self):
+        peer = _Peer()
+        for ident in (2350002, 2350003):
+            peer._CONFIG['_SUB_CALL'] = {'M0ABC': ident}
+            self.assertIs(peer._index(), peer._CONFIG['_SUB_CALL'])
+
+    def test_repeated_final_voice_does_not_open_a_second_call(self):
+        peer, clock = self._paced_peer()
+        voice = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC')
+        final = pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 2, True, voice)
+        for when in (0, 0.005):
+            self._advance_to(clock, when)
+            peer.datagramReceived(final, None)
+        self._advance_to(clock, 1)
+        self.assertEqual([p[15] & 0x3F for p in peer.captured],
+                         [_HEAD_BITS, _BURST_BITS[0], _BURST_BITS[1], _TERM_BITS])
+        self.assertFalse(clock.calls)
+
+    def test_fixed_ysf_counter_preserves_repeated_silence(self):
+        peer, clock = self._paced_peer()
+        voice = encode_dn_frame([SILENCE_49] * 5, 0, 0, 'M0ABC', 'GB3ABC')
+        for i in range(3):
+            self._advance_to(clock, i * YSF_FRAME_S)
+            peer.datagramReceived(pack_ysfd('GB3ABC', 'M0ABC', 'ALL', 0, i == 2, voice), None)
+        self._advance_to(clock, 1)
+        self.assertEqual(len(peer.captured), 7)
+        self.assertFalse(clock.calls)
+
+    def test_header_without_voice_expires_on_the_reflector(self):
+        peer, clock = self._paced_peer()
+        peer.send_system(_dmrd(0, _HEAD_BITS, bytes(33)))
+        self._advance_to(clock, YSF_HANG_S)
+        self.assertIsNone(peer._tx_stream)
+        self.assertEqual([parse_ysfd(p)['end'] for p in peer.box], [False, True])
+
+    def test_lost_dmr_end_does_not_replay_the_last_word_at_hang(self):
+        peer, clock = self._paced_peer()
+        word = ambe49_to_72(SILENCE_49)
+        for i in range(2):
+            self._advance_to(clock, i * DMR_BURST_S)
+            payload = voice_payload([word] * 3, _embed(i, None))
+            peer.send_system(_dmrd(i, _BURST_BITS[i], payload))
+        self._advance_to(clock, 0.25)
+        self.assertEqual(len(peer.box), 3)  # header, full frame, padded tail
+        self.assertFalse(peer._tx_q)
+        self._advance_to(clock, 1)
+        self.assertEqual([parse_ysfd(p)['end'] for p in peer.box], [False] * 3 + [True])
+        self.assertFalse(clock.calls)
+
+    def test_dmr_handover_does_not_burst_or_leak_the_old_queue(self):
+        peer, clock = self._paced_peer()
+        word = ambe49_to_72(SILENCE_49)
+        for i in range(12):
+            payload = voice_payload([word] * 3, _embed(i % 6, None))
+            peer.send_system(_dmrd(i, _BURST_BITS[i % 6], payload))
+        self.assertEqual(len(peer._tx_q), YSF_MAX_WORDS)
+        peer.send_system(_dmrd(12, _TERM_BITS, bytes(33)))
+        peer.send_system(_dmrd(0, _HEAD_BITS, bytes(33), stream=b'NEXT'))
+        self.assertEqual([parse_ysfd(p)['end'] for p in peer.box], [False, False, True, False])
+        self.assertFalse(peer._tx_q)
+        self._advance_to(clock, 0.3)
+        self.assertEqual(len(peer.box), 4)
+        self.assertEqual(peer._tx_stream, b'NEXT')
 
     def test_disconnected_reflector_is_resolved_again(self):
         peer = _Peer()
@@ -398,15 +627,7 @@ class TestYsfVoice(unittest.TestCase):
         self.assertEqual(decode_dn_frame(closing['frame'])['fich']['fi'], FI_TERMINATOR)
 
     def test_new_stream_flushes_the_previous_one_immediately(self):
-        peer = _Peer()
-        peer._ysf_immediate = False
-
-        class _Timer:
-            def active(self):
-                return True
-
-            def cancel(self):
-                self.cancelled = True
+        peer, clock = self._paced_peer()
 
         src = bytes_3(2350001)
         dst = bytes_3(9)
@@ -423,14 +644,13 @@ class TestYsfVoice(unittest.TestCase):
         self.assertEqual(
             decode_header_frame(parse_ysfd(peer.box[0])['frame'])['fich']['fi'],
             FI_HEADER)
-        timer = _Timer()
-        peer._tx_timer = timer
+        timer = peer._tx_timer
         nxt = _dmrd(
             0, _HEAD_BITS,
             lc_payload(bptc.encode_header_lc(lc), 'VOICE_LC_HEAD'),
             stream=b'\x0a\x0b\x0c\x0d')
         peer.ysf_send_system(nxt)
-        self.assertTrue(timer.cancelled)
+        self.assertFalse(timer.active())
         self.assertIsNone(peer._tx_timer)
         # Old voice, its terminator, then the new stream's header.
         self.assertEqual(len(peer.box), 4)
