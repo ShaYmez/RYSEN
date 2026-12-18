@@ -202,6 +202,10 @@ def build_peer_record(peer_id, host, port, *, protocol='HBP', connection='YES',
 #************************************************
 
 class OPENBRIDGE(DatagramProtocol):
+    # Twisted checks the byte count after each datagram. With 73–89 byte
+    # DMR frames, 3 * 89 < 292 <= 4 * 73, so a voice burst yields after four.
+    _READ_BUDGET = 4 * 73
+
     def __init__(self, _name, _config, _report):
         # Define a few shortcuts to make the rest of the class more readable
         self._CONFIG = _config
@@ -232,6 +236,11 @@ class OPENBRIDGE(DatagramProtocol):
         
 
     def startProtocol(self):
+        # Each frame fans out synchronously. Yield to other links and timers
+        # during a backlog without changing the socket buffer or packet size.
+        budget = getattr(self.transport, 'maxThroughput', None)
+        if isinstance(budget, int) and budget > self._READ_BUDGET:
+            self.transport.maxThroughput = self._READ_BUDGET
         logger.info('(%s) Starting OBP. TARGET_IP: %s, TARGET_PORT: %s',self._system, self._config['TARGET_IP'], self._config['TARGET_PORT'])
         if self._config['ENHANCED_OBP']:
             logger.debug('(%s) *BridgeControl* starting KeepAlive timer',self._system)

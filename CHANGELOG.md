@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- OpenBridge now processes a backlog of DMR voice frames four at a time per socket, giving other ready links and timers a turn between batches. Remaining packets stay queued in order.
 - YSF peers now pace DMR and DN audio on fixed 60 ms and 100 ms clocks. Timer delays no longer accumulate throughout an over, and normal unkey drains speech at playback speed before the terminator. Queues retain at most 300 ms of audio. A flipped DN padding bit no longer discards all five voice words.
 - YSF peers briefly wait for late DMR audio before padding a partial DN frame. Both directions handle closely spaced duplicates and adjacent packet swaps. A delayed playout tick no longer starts the same active YSF call twice when the local stream claim expires.
 - Fixed intermittent missing DMR call ends on both the conference bridge and the master. Voice burst C and a terminator both have a low nibble of 2. Only a data-sync terminator closes the slot, so a real end immediately after C now reaches linked systems and dashboards. This affects native DMR as well as YSF and NXDN calls.
