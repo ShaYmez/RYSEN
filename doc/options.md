@@ -84,6 +84,12 @@ Priority for sticky TGs: **static TGs** (`TS1_STATIC`/`TS2_STATIC`) > **peer STI
 
 When the hotspot has any `TS1`/`TS2` statics, sticky is off and user-activated TGs expire after `RelinkTime` / `TIMER`. Sticky is only the last keyed TG when the static lists are empty. In that case the membership does not expire or mute after the UA timer — it stays until the user keys another TG or 4000. That last TG is kept across Pi-Star reconnect and generator-slot move (v1.6.4).
 
+## MASTER reconnects
+
+Static talkgroups configured in the MASTER stanza stay linked on their configured timeslots when the last peer disconnects. A replacement peer does not inherit subscriptions requested by the previous peer through OPTIONS. A reconnecting hotspot should send its own static list again.
+
+If a peer connects before the next OPTIONS check, the router finishes the pending cleanup when it accepts the connection. The next check leaves the new session's talkgroup selections intact.
+
 ## Selfcare keys
 
 | Key | Meaning |

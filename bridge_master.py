@@ -1264,12 +1264,21 @@ def make_single_reflector(_tgid,_tmout,_sourcesystem):
     # Keep routing index in sync
     _idx_add_bridge(_bridge)
 
-def remove_bridge_system(system, rebuild=True):
+def _prepare_bridge_reset(system):
+    # Only stanza defaults survive MASTER reuse. The live lists include peer OPTIONS.
+    cfg = CONFIG['SYSTEMS'][system]
+    defaults = set()
+    if cfg.get('MODE') == 'MASTER':
+        slots = ts_lists_from_options(cfg.get('_default_options'))
+        defaults = {(str(tg), ts, bytes_3(tg)) for ts, groups in enumerate(slots, 1)
+                    for tg in _static_group_ids(groups)}
     _bridgestemp = {}
     _bridgetemp = {}
     for _bridge in BRIDGES:
         for _bridgesystem in BRIDGES[_bridge]:
-            if _bridgesystem['SYSTEM'] != system:
+            if (_bridgesystem['SYSTEM'] != system
+                    or (_bridgesystem['TO_TYPE'] == 'OFF'
+                        and (_bridge, _bridgesystem['TS'], _bridgesystem['TGID']) in defaults)):
                 if _bridge not in _bridgestemp:
                     _bridgestemp[_bridge] = []
                 _bridgestemp[_bridge].append(_bridgesystem)
@@ -1290,11 +1299,7 @@ def remove_bridge_system(system, rebuild=True):
                     'TIMER': time() + _bridgesystem['TIMEOUT'],
                 })
             
-    BRIDGES.update(_bridgestemp)
-    # Entries for the system changed across ALL bridges; cheapest correct option is a full rebuild.
-    # options_config batches many empty-slot resets into one rebuild at the end of the tick.
-    if rebuild:
-        rebuild_bridge_index()
+    return _bridgestemp
 
 
 def clear_default_reflectors(system):
@@ -2847,6 +2852,25 @@ def ident():
                             systems[system], pkt, _source_id, _dst_id, _slot):
                         break
 
+def _commit_bridge_reset(system, prepared):
+    # Reset changes leg state, never the (system, TS, TGID) index keys.
+    BRIDGES.update(prepared)
+    cfg = CONFIG['SYSTEMS'][system]
+    cfg['_reset'] = False
+    reset_slot_voice_ident(cfg)
+
+
+def _rebuild_reset_index():
+    # Retry the index against current routes, never replay a committed reset.
+    try:
+        rebuild_bridge_index()
+    except Exception:
+        CONFIG['_RESET_INDEX_PENDING'] = True
+        logger.exception('(OPTIONS) Bridge index rebuild failed; retry on next OPTIONS pass')
+    else:
+        CONFIG.pop('_RESET_INDEX_PENDING', None)
+
+
 def options_config():
     # TALKER_ALIAS is a file flag, not peer OPTIONS. Re-read it on every tick
     # so an edit applies without a restart, including when OPTIONS are clean.
@@ -2854,24 +2878,22 @@ def options_config():
     # RPTO/selfcare/disconnect paths mark this dirty. Keep the 26-second timer
     # for coalescing, but never rebuild unchanged bridge state on the reactor.
     if not CONFIG.get('_OPTIONS_DIRTY', True):
+        if CONFIG.get('_RESET_INDEX_PENDING'):
+            _rebuild_reset_index()
         logger.trace('(OPTIONS) Configuration unchanged; parser skipped')
         return
     # Clear first so a clean pass idles. _reset / except re-arm via mark_options_dirty.
     CONFIG['_OPTIONS_DIRTY'] = False
     logger.debug('(OPTIONS) Running options parser')
     _t0 = time()
-    _need_idx = False
+    _need_idx = CONFIG.get('_RESET_INDEX_PENDING', False)
     _static_changed = False
     for _system in CONFIG['SYSTEMS']:
-        if '_reset' in  CONFIG['SYSTEMS'][_system] and CONFIG['SYSTEMS'][_system]['_reset']:
-            logger.debug('(OPTIONS) Bridge reset for %s - no peers',_system)
-            remove_bridge_system(_system, rebuild=False)
-            CONFIG['SYSTEMS'][_system]['_reset'] = False
-            reset_slot_voice_ident(CONFIG['SYSTEMS'][_system])
-            _need_idx = True
-            # Fall through and parse restored default OPTIONS this tick. Do not
-            # mark_options_dirty: that re-ran the full scan every 26s on USA.
         try:
+            if CONFIG['SYSTEMS'][_system].get('_reset'):
+                _commit_bridge_reset(_system, _prepare_bridge_reset(_system))
+                _need_idx = True
+                # Parse restored defaults this tick; batch the index rebuild.
             _mode = CONFIG['SYSTEMS'][_system]['MODE']
             if _mode not in ('MASTER', 'IPSC', 'HYTERA'):
                 continue
@@ -3228,7 +3250,7 @@ def options_config():
             continue
 
     if _need_idx:
-        rebuild_bridge_index()
+        _rebuild_reset_index()
     if _static_changed:
         notify_bridge_table_updated()
 
@@ -4609,12 +4631,24 @@ class routerHBP(HBSYSTEM):
                     forget_peer_rx_state(self._system, _peer_id)
                     mark_options_dirty(CONFIG)
         _restore_peer = None
+        _prepared_reset = None
         if (_command == RPTC and len(_data) >= 8 and _data[:5] != RPTCL):
             _peer_id = _data[4:8]
             _peer = self._peers.get(_peer_id)
             if _peer and _peer.get('CONNECTION') == 'WAITING_CONFIG':
                 _restore_peer = _peer_id
-        HBSYSTEM.master_datagramReceived(self, _data, _sockaddr)
+                # Stage before HBP accepts the session. Rejection leaves cleanup pending.
+                if (_peer.get('SOCKADDR') == _sockaddr
+                        and CONFIG['SYSTEMS'][self._system].get('_reset')):
+                    _prepared_reset = _prepare_bridge_reset(self._system)
+        try:
+            HBSYSTEM.master_datagramReceived(self, _data, _sockaddr)
+        finally:
+            # HBP can set YES before an ACK or logging error propagates.
+            if (_prepared_reset is not None
+                    and self._peers.get(_restore_peer, {}).get('CONNECTION') == 'YES'):
+                _commit_bridge_reset(self._system, _prepared_reset)
+                _rebuild_reset_index()
         if _publish_statics:
             publish_master_static_bridges(self._system)
         if _restore_peer:

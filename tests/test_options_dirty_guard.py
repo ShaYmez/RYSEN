@@ -72,15 +72,15 @@ class TestOptionsParserGuard(unittest.TestCase):
             self.bridge_source.index('\n\n_selfcare_db = None')
         ]
         reset_block = options_block[
-            options_block.index("if '_reset' in"):
-            options_block.index('        try:')
+            options_block.index("if CONFIG['SYSTEMS'][_system].get('_reset'):"):
+            options_block.index("_mode = CONFIG['SYSTEMS'][_system]['MODE']")
         ]
-        self.assertIn('remove_bridge_system(_system, rebuild=False)', reset_block)
+        self.assertIn('_commit_bridge_reset(_system, _prepare_bridge_reset(_system))', reset_block)
         self.assertIn('_need_idx = True', reset_block)
         self.assertNotIn('mark_options_dirty(CONFIG)', reset_block)
         self.assertNotIn('continue', reset_block)
         self.assertIn('if _need_idx:', options_block)
-        self.assertIn('rebuild_bridge_index()', options_block)
+        self.assertIn('_rebuild_reset_index()', options_block)
 
     def test_empty_master_maintenance_skips_already_default_options(self):
         maint = self.hblink_source[
